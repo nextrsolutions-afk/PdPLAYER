@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/media_item.dart';
+import 'external_media_picker.dart';
 
 const rootFolderId = 'library-root';
 
@@ -193,6 +194,64 @@ class LibraryController extends ChangeNotifier {
         if (await target.exists()) await target.delete();
         issues.add(
           ImportIssue(picked.name, 'Could not import this file: $error'),
+        );
+      }
+    }
+    if (imported) {
+      notifyListeners();
+      await _save();
+    }
+    return issues;
+  }
+
+  Future<List<ImportIssue>> importStagedFiles(
+    List<StagedMediaFile> stagedFiles, {
+    String folderId = rootFolderId,
+  }) async {
+    await _mediaDirectory.create(recursive: true);
+    final issues = <ImportIssue>[];
+    var imported = false;
+    for (final staged in stagedFiles) {
+      final kind = mediaKindForName(staged.name);
+      if (kind == null) {
+        issues.add(
+          ImportIssue(
+            staged.name,
+            'This file type is not supported by the library.',
+          ),
+        );
+        continue;
+      }
+
+      final extension = staged.name.contains('.')
+          ? staged.name.split('.').last.toLowerCase()
+          : 'media';
+      final id =
+          '${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}_${_items.length}';
+      final storedName = '$id.$extension';
+      final target = File('${_mediaDirectory.path}/$storedName');
+      try {
+        final source = File(staged.path);
+        if (!await source.exists()) {
+          throw const FileSystemException('The staged file no longer exists.');
+        }
+        final copied = await source.copy(target.path);
+        _items.add(
+          MediaItem(
+            id: id,
+            name: staged.name,
+            storedName: storedName,
+            kind: kind,
+            sizeBytes: await copied.length(),
+            folderId: folderId,
+            addedAt: DateTime.now(),
+          ),
+        );
+        imported = true;
+      } catch (error) {
+        if (await target.exists()) await target.delete();
+        issues.add(
+          ImportIssue(staged.name, 'Could not import this file: $error'),
         );
       }
     }

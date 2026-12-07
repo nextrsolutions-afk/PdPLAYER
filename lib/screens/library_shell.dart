@@ -2,9 +2,12 @@ import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/media_item.dart';
+import '../services/external_media_picker.dart';
 import '../services/library_controller.dart';
 import '../widgets/media_tile.dart';
 import 'player_screen.dart';
+
+enum _MediaImportSource { files, folder }
 
 class LibraryShell extends StatefulWidget {
   const LibraryShell({required this.library, super.key});
@@ -17,45 +20,88 @@ class LibraryShell extends StatefulWidget {
 
 class _LibraryShellState extends State<LibraryShell> {
   int _index = 0;
+  final ExternalMediaPicker _externalMediaPicker = const ExternalMediaPicker();
 
   Future<void> _importMedia() async {
     var progressShown = false;
+    List<StagedMediaFile>? stagedFiles;
     try {
-      final files = await FilePicker.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: mediaExtensions.toList(),
-      );
-      if (!mounted || files.isEmpty) return;
-      showDialog<void>(
+      final source = await showModalBottomSheet<_MediaImportSource>(
         context: context,
-        barrierDismissible: false,
-        builder: (_) => const AlertDialog(
-          content: Row(
+        builder: (context) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              SizedBox(
-                width: 22,
-                height: 22,
-                child: CircularProgressIndicator(strokeWidth: 2.5),
+              ListTile(
+                leading: const Icon(Icons.audio_file_outlined),
+                title: const Text('Choose media files'),
+                subtitle: const Text('Pick individual audio or video files.'),
+                onTap: () =>
+                    Navigator.of(context).pop(_MediaImportSource.files),
               ),
-              SizedBox(width: 18),
-              Expanded(
-                child: Text('Copying selected media into your library…'),
+              ListTile(
+                leading: const Icon(Icons.folder_open_outlined),
+                title: const Text('Import a folder'),
+                subtitle: const Text(
+                  'Copy supported media from a folder and its subfolders.',
+                ),
+                onTap: () =>
+                    Navigator.of(context).pop(_MediaImportSource.folder),
               ),
+              const SizedBox(height: 8),
             ],
           ),
         ),
       );
-      progressShown = true;
-      final issues = await widget.library.importFiles(files);
+      if (!mounted || source == null) return;
+
+      var totalFiles = 0;
+      late List<ImportIssue> issues;
+      if (source == _MediaImportSource.files) {
+        final files = await FilePicker.pickFiles(
+          type: FileType.custom,
+          allowedExtensions: mediaExtensions.toList(),
+        );
+        if (!mounted || files.isEmpty) return;
+        totalFiles = files.length;
+        showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => _importProgressDialog(),
+        );
+        progressShown = true;
+        issues = await widget.library.importFiles(files);
+      } else {
+        stagedFiles = await _externalMediaPicker.pickAndStageMedia();
+        if (!mounted || stagedFiles == null) return;
+        if (stagedFiles.isEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('No supported media files were found.'),
+            ),
+          );
+          return;
+        }
+        totalFiles = stagedFiles.length;
+        showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => _importProgressDialog(),
+        );
+        progressShown = true;
+        issues = await widget.library.importStagedFiles(stagedFiles);
+      }
+
       if (!mounted) return;
       Navigator.of(context).pop();
       progressShown = false;
+      final importedCount = totalFiles - issues.length;
       final messenger = ScaffoldMessenger.of(context);
       messenger.showSnackBar(
         SnackBar(
           content: Text(
             issues.isEmpty
-                ? 'Added ${files.length} file${files.length == 1 ? '' : 's'} to your library.'
+                ? 'Added $importedCount file${importedCount == 1 ? '' : 's'} to your library.'
                 : 'Some files could not be imported: ${issues.map((issue) => issue.fileName).join(', ')}',
           ),
           duration: const Duration(seconds: 4),
@@ -65,11 +111,27 @@ class _LibraryShellState extends State<LibraryShell> {
       if (!mounted) return;
       if (progressShown && Navigator.of(context).canPop())
         Navigator.of(context).pop();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not open the file picker: $error')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Could not import media: $error')));
+    } finally {
+      if (stagedFiles != null) await _externalMediaPicker.cleanup(stagedFiles);
     }
   }
+
+  AlertDialog _importProgressDialog() => const AlertDialog(
+    content: Row(
+      children: [
+        SizedBox(
+          width: 22,
+          height: 22,
+          child: CircularProgressIndicator(strokeWidth: 2.5),
+        ),
+        SizedBox(width: 18),
+        Expanded(child: Text('Copying media into your library…')),
+      ],
+    ),
+  );
 
   void _openPlayer(List<MediaItem> queue, int index) {
     Navigator.of(context).push(

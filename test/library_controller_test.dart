@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pd_player/models/media_item.dart';
+import 'package:pd_player/services/external_media_picker.dart';
 import 'package:pd_player/services/library_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -166,5 +167,27 @@ void main() {
         expect(migrated.childFolders(rootFolderId).single.name, 'Old');
       },
     );
+
+    test('copies staged folder media into the private library', () async {
+      final staging = Directory(
+        '${tempDirectory.path}/pd_player_folder_import_test',
+      );
+      await staging.create();
+      final stagedVideo = File('${staging.path}/video.mp4');
+      await stagedVideo.writeAsBytes([5, 6, 7, 8]);
+
+      final issues = await library.importStagedFiles([
+        StagedMediaFile(name: 'video.mp4', path: stagedVideo.path),
+      ]);
+
+      expect(issues, isEmpty);
+      expect(library.items, hasLength(2));
+      final imported = library.items.singleWhere(
+        (item) => item.name == 'video.mp4',
+      );
+      expect(imported.kind, MediaKind.video);
+      expect(imported.sizeBytes, 4);
+      expect(await File(library.pathFor(imported)).readAsBytes(), [5, 6, 7, 8]);
+    });
   });
 }
