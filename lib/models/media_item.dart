@@ -119,15 +119,29 @@ class MediaItem {
 }
 
 class LibraryFolder {
-  const LibraryFolder({required this.id, required this.name});
+  const LibraryFolder({required this.id, required this.name, this.parentId});
 
   final String id;
   final String name;
+  final String? parentId;
 
-  Map<String, Object?> toJson() => {'id': id, 'name': name};
+  LibraryFolder copyWith({String? name, String? parentId}) => LibraryFolder(
+    id: id,
+    name: name ?? this.name,
+    parentId: parentId ?? this.parentId,
+  );
 
-  factory LibraryFolder.fromJson(Map<String, Object?> json) =>
-      LibraryFolder(id: json['id']! as String, name: json['name']! as String);
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'name': name,
+    'parentId': parentId,
+  };
+
+  factory LibraryFolder.fromJson(Map<String, Object?> json) => LibraryFolder(
+    id: json['id']! as String,
+    name: json['name']! as String,
+    parentId: json['parentId'] as String?,
+  );
 }
 
 String formatBytes(int bytes) {

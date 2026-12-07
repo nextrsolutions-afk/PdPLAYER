@@ -76,5 +76,90 @@ void main() {
       expect(library.items.single.folderId, rootFolderId);
       expect(library.folders.any((item) => item.id == folder.id), isFalse);
     });
+
+    test(
+      'supports nested folders and duplicate names in different parents',
+      () async {
+        await library.createFolder('Music');
+        await library.createFolder('Videos');
+        final music = library.folders.singleWhere(
+          (folder) => folder.name == 'Music',
+        );
+        final videos = library.folders.singleWhere(
+          (folder) => folder.name == 'Videos',
+        );
+
+        await library.createFolder('Live', parentId: music.id);
+        await library.createFolder('Live', parentId: videos.id);
+        final musicLive = library.childFolders(music.id).single;
+
+        expect(library.folderPath(musicLive.id).map((folder) => folder.name), [
+          'Library',
+          'Music',
+          'Live',
+        ]);
+        await expectLater(
+          library.createFolder('Live', parentId: music.id),
+          throwsFormatException,
+        );
+      },
+    );
+
+    test(
+      'deleting a parent preserves children and moves its own items up',
+      () async {
+        await library.createFolder('Concerts');
+        final parent = library.folders.singleWhere(
+          (folder) => folder.name == 'Concerts',
+        );
+        await library.createFolder('2026', parentId: parent.id);
+        final child = library.folders.singleWhere(
+          (folder) => folder.name == '2026',
+        );
+        await library.moveItems([source.id], parent.id);
+
+        await library.deleteFolder(parent.id);
+
+        expect(library.items.single.folderId, rootFolderId);
+        expect(
+          library.folders.any((folder) => folder.id == parent.id),
+          isFalse,
+        );
+        expect(
+          library.folders
+              .singleWhere((folder) => folder.id == child.id)
+              .parentId,
+          rootFolderId,
+        );
+        expect(library.folderPath(child.id).map((folder) => folder.name), [
+          'Library',
+          '2026',
+        ]);
+      },
+    );
+
+    test(
+      'treats folders without a parent in old indexes as root children',
+      () async {
+        final oldFolder = LibraryFolder.fromJson({
+          'id': 'legacy',
+          'name': 'Old',
+        });
+        final migrated = LibraryController.forTesting(
+          dataDirectory: tempDirectory,
+          preferences: await SharedPreferences.getInstance(),
+          folders: [oldFolder],
+        );
+        addTearDown(migrated.dispose);
+
+        expect(
+          migrated.folders
+              .singleWhere((folder) => folder.id == 'legacy')
+              .parentId,
+          rootFolderId,
+        );
+        expect(migrated.childFolders(rootFolderId).single.name, 'Old');
+      },
+    );
   });
 }

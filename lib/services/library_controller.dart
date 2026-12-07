@@ -29,8 +29,16 @@ class LibraryController extends ChangeNotifier {
        _items = [...items],
        _folders = [
          const LibraryFolder(id: rootFolderId, name: 'Library'),
-         ...folders.where((folder) => folder.id != rootFolderId),
-       ];
+         ...folders
+             .where((folder) => folder.id != rootFolderId)
+             .map(
+               (folder) => folder.parentId == null
+                   ? folder.copyWith(parentId: rootFolderId)
+                   : folder,
+             ),
+       ] {
+    _normalizeFolderParents();
+  }
 
   final Directory _dataDirectory;
   final SharedPreferences _preferences;
@@ -46,6 +54,33 @@ class LibraryController extends ChangeNotifier {
   List<MediaItem> get items => List.unmodifiable(_items);
   List<LibraryFolder> get folders => List.unmodifiable(_folders);
   ThemeMode get themeMode => _themeMode;
+
+  List<LibraryFolder> childFolders(String parentId) {
+    final children = _folders
+        .where((folder) => folder.parentId == parentId)
+        .toList();
+    children.sort(
+      (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+    );
+    return List.unmodifiable(children);
+  }
+
+  List<LibraryFolder> folderPath(String id) {
+    final byId = {for (final folder in _folders) folder.id: folder};
+    var current = byId[id];
+    if (current == null) return const [];
+    final path = <LibraryFolder>[];
+    final visited = <String>{};
+    while (current != null && visited.add(current.id)) {
+      path.add(current);
+      if (current.id == rootFolderId) break;
+      current = byId[current.parentId ?? rootFolderId];
+    }
+    if (path.isEmpty || path.last.id != rootFolderId) {
+      return [byId[rootFolderId]!];
+    }
+    return List.unmodifiable(path.reversed);
+  }
 
   static Future<LibraryController> create() async {
     final support = await getApplicationSupportDirectory();
@@ -232,22 +267,32 @@ class LibraryController extends ChangeNotifier {
     }
     if (_folders.any(
       (folder) =>
-          folder.id != id && folder.name.toLowerCase() == name.toLowerCase(),
+          folder.id != id &&
+          folder.parentId == _folders[index].parentId &&
+          folder.name.toLowerCase() == name.toLowerCase(),
     )) {
       throw const FormatException('A folder with that name already exists.');
     }
-    _folders[index] = LibraryFolder(id: id, name: name);
+    _folders[index] = _folders[index].copyWith(name: name);
     notifyListeners();
     await _save();
   }
 
-  Future<void> createFolder(String name) async {
+  Future<void> createFolder(
+    String name, {
+    String parentId = rootFolderId,
+  }) async {
     final trimmed = name.trim();
     if (trimmed.isEmpty || trimmed.contains('/') || trimmed.contains('\\')) {
       throw const FormatException('Enter a valid folder name.');
     }
+    if (!_folders.any((folder) => folder.id == parentId)) {
+      throw const FormatException('Choose a folder that still exists.');
+    }
     if (_folders.any(
-      (folder) => folder.name.toLowerCase() == trimmed.toLowerCase(),
+      (folder) =>
+          folder.parentId == parentId &&
+          folder.name.toLowerCase() == trimmed.toLowerCase(),
     )) {
       throw const FormatException('A folder with that name already exists.');
     }
@@ -255,6 +300,7 @@ class LibraryController extends ChangeNotifier {
       LibraryFolder(
         id: 'folder_${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}',
         name: trimmed,
+        parentId: parentId,
       ),
     );
     notifyListeners();
@@ -263,10 +309,22 @@ class LibraryController extends ChangeNotifier {
 
   Future<void> deleteFolder(String id) async {
     if (id == rootFolderId) return;
+    final index = _folders.indexWhere((folder) => folder.id == id);
+    if (index < 0) return;
+    final folder = _folders[index];
+    final parentId =
+        _folders.any((candidate) => candidate.id == folder.parentId)
+        ? folder.parentId!
+        : rootFolderId;
     _folders.removeWhere((folder) => folder.id == id);
+    for (var i = 0; i < _folders.length; i++) {
+      if (_folders[i].parentId == id) {
+        _folders[i] = _folders[i].copyWith(parentId: parentId);
+      }
+    }
     for (var i = 0; i < _items.length; i++) {
       if (_items[i].folderId == id)
-        _items[i] = _items[i].copyWith(folderId: rootFolderId);
+        _items[i] = _items[i].copyWith(folderId: parentId);
     }
     notifyListeners();
     await _save();
@@ -293,8 +351,9 @@ class LibraryController extends ChangeNotifier {
     final newId =
         '${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}_copy';
     final storedName = '$newId.${source.storedName.split('.').last}';
-    final copied = await File(pathFor(source))
-        .copy('${_mediaDirectory.path}/$storedName');
+    final copied = await File(
+      pathFor(source),
+    ).copy('${_mediaDirectory.path}/$storedName');
     _items.add(
       MediaItem(
         id: newId,
@@ -365,6 +424,7 @@ class LibraryController extends ChangeNotifier {
                 )
                 .where((folder) => folder.id != rootFolderId),
           );
+        _normalizeFolderParents();
       } on Object {
         // A damaged index should not prevent access to the app; keep a clean library.
         _items.clear();
@@ -378,6 +438,51 @@ class LibraryController extends ChangeNotifier {
       if (!await File(pathFor(item)).exists()) missing.add(item.id);
     }
     _items.removeWhere((item) => missing.contains(item.id));
+  }
+
+  void _normalizeFolderParents() {
+    final seenIds = <String>{rootFolderId};
+    _folders.removeWhere(
+      (folder) => folder.id == rootFolderId || !seenIds.add(folder.id),
+    );
+    if (_folders.isEmpty || _folders.first.id != rootFolderId) {
+      _folders.insert(
+        0,
+        const LibraryFolder(id: rootFolderId, name: 'Library'),
+      );
+    }
+
+    final ids = _folders.map((folder) => folder.id).toSet();
+    for (var i = 1; i < _folders.length; i++) {
+      final parentId = _folders[i].parentId;
+      if (parentId == null ||
+          !ids.contains(parentId) ||
+          parentId == _folders[i].id) {
+        _folders[i] = _folders[i].copyWith(parentId: rootFolderId);
+      }
+    }
+
+    for (var i = 1; i < _folders.length; i++) {
+      final startId = _folders[i].id;
+      final visited = <String>{startId};
+      var parentId = _folders[i].parentId;
+      var cycle = false;
+      while (parentId != null && parentId != rootFolderId) {
+        if (!visited.add(parentId)) {
+          cycle = true;
+          break;
+        }
+        final parent = _folders.where((folder) => folder.id == parentId);
+        parentId = parent.isEmpty ? rootFolderId : parent.first.parentId;
+      }
+      if (cycle) _folders[i] = _folders[i].copyWith(parentId: rootFolderId);
+    }
+
+    for (var i = 0; i < _items.length; i++) {
+      if (_items[i].folderId == null || !ids.contains(_items[i].folderId)) {
+        _items[i] = _items[i].copyWith(folderId: rootFolderId);
+      }
+    }
   }
 
   Future<void> _save() {

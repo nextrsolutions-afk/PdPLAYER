@@ -230,8 +230,10 @@ class HomeScreen extends StatelessWidget {
         children: [
           Text(
             'Your media, in one place.',
-            style: Theme.of(context).textTheme.headlineMedium
-                ?.copyWith(fontWeight: FontWeight.w800, letterSpacing: -0.8),
+            style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.8,
+            ),
           ),
           const SizedBox(height: 8),
           Text(
@@ -279,7 +281,8 @@ class HomeScreen extends StatelessWidget {
             const _EmptyState(
               icon: Icons.video_library_outlined,
               title: 'Your library is ready',
-              message: 'Add music or video files from Files. PD PLAYER will keep a private copy in its local library.',
+              message:
+                  'Add music or video files from Files. PD PLAYER will keep a private copy in its local library.',
             ),
           ],
         ],
@@ -438,24 +441,27 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
     final heading = _selected.isNotEmpty
         ? '${_selected.length} selected'
         : 'File manager';
-    final folderMatches = _folderId == null
+    final activeFolderId = _view == _FileView.folders
+        ? (_folderId ?? rootFolderId)
+        : _folderId;
+    final folderMatches = activeFolderId == null
         ? const <LibraryFolder>[]
         : widget.library.folders
-              .where((folder) => folder.id == _folderId)
+              .where((folder) => folder.id == activeFolderId)
               .toList();
     final folder = folderMatches.isEmpty ? null : folderMatches.first;
     final visible = _items()
         .where((item) => item.name.toLowerCase().contains(_query.toLowerCase()))
         .toList();
     _sortItems(visible);
-    final foldersMode = _view == _FileView.folders && _folderId == null;
+    final foldersMode = _view == _FileView.folders;
 
     return Scaffold(
       appBar: AppBar(
         leading: _folderId != null
             ? IconButton(
                 tooltip: 'Back to folders',
-                onPressed: () => setState(() => _folderId = null),
+                onPressed: _goBackFolder,
                 icon: const Icon(Icons.arrow_back_rounded),
               )
             : _selected.isNotEmpty
@@ -551,13 +557,17 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
                 showSelectedIcon: false,
                 onSelectionChanged: (selection) => setState(() {
                   _view = selection.first;
-                  _folderId = null;
+                  _folderId = selection.first == _FileView.folders
+                      ? rootFolderId
+                      : null;
                   _selected.clear();
                 }),
               ),
             ),
           if (foldersMode)
-            Expanded(child: _folderList())
+            Expanded(
+              child: _folderList(visible, activeFolderId ?? rootFolderId),
+            )
           else if (visible.isEmpty)
             Expanded(
               child: _EmptyState(
@@ -612,6 +622,9 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
   }
 
   List<MediaItem> _items() {
+    if (_view == _FileView.folders) {
+      return widget.library.itemsFor(folderId: _folderId ?? rootFolderId);
+    }
     if (_folderId != null) return widget.library.itemsFor(folderId: _folderId);
     switch (_view) {
       case _FileView.recent:
@@ -643,58 +656,108 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
     }
   }
 
-  Widget _folderList() {
-    final folders = widget.library.folders;
-    if (folders.isEmpty)
+  Widget _folderList(List<MediaItem> visibleItems, String parentId) {
+    final folders = widget.library.childFolders(parentId);
+    if (folders.isEmpty && visibleItems.isEmpty)
       return const _EmptyState(
         icon: Icons.folder_open_rounded,
-        title: 'No folders',
-        message: 'Create a folder to organize imported files.',
+        title: 'This folder is empty',
+        message: 'Add media or create a folder to organize your library.',
       );
     return ListView.separated(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-      itemCount: folders.length,
+      itemCount: folders.length + visibleItems.length,
       separatorBuilder: (_, __) => const SizedBox(height: 9),
       itemBuilder: (context, index) {
+        if (index >= folders.length) {
+          final itemIndex = index - folders.length;
+          final item = visibleItems[itemIndex];
+          final isSelected = _selected.contains(item.id);
+          return MediaTile(
+            item: item,
+            selected: isSelected,
+            selectionMode: _selected.isNotEmpty,
+            onLongPress: () => setState(() => _selected.add(item.id)),
+            onTap: () {
+              if (_selected.isNotEmpty) {
+                setState(
+                  () => isSelected
+                      ? _selected.remove(item.id)
+                      : _selected.add(item.id),
+                );
+              } else {
+                widget.onOpen(visibleItems, itemIndex);
+              }
+            },
+            onFavorite: () => widget.library.toggleFavorite(item.id),
+            onMenu: (action) => _itemAction(item, action),
+          );
+        }
         final folder = folders[index];
-        final count = widget.library.items
+        final itemCount = widget.library.items
             .where((item) => item.folderId == folder.id)
             .length;
+        final childCount = widget.library.childFolders(folder.id).length;
         return Card(
           child: ListTile(
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(20),
             ),
-            onTap: () => setState(() => _folderId = folder.id),
+            onTap: () => setState(() {
+              _folderId = folder.id;
+              _selected.clear();
+            }),
             leading: const Icon(Icons.folder_rounded),
             title: Text(folder.name),
-            subtitle: Text('$count ${count == 1 ? 'item' : 'items'}'),
-            trailing: folder.id == rootFolderId
-                ? const Icon(Icons.chevron_right_rounded)
-                : PopupMenuButton<String>(
-                    onSelected: (action) async {
-                      if (action == 'rename')
-                        await _renameFolder(folder.id, folder.name);
-                      if (action == 'delete') await _deleteFolder(folder);
-                    },
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(value: 'rename', child: Text('Rename')),
-                      PopupMenuItem(
-                        value: 'delete',
-                        child: Text('Delete folder'),
-                      ),
-                    ],
-                  ),
+            subtitle: Text(
+              '$itemCount ${itemCount == 1 ? 'item' : 'items'} · '
+              '$childCount ${childCount == 1 ? 'folder' : 'folders'}',
+            ),
+            trailing: PopupMenuButton<String>(
+              onSelected: (action) async {
+                if (action == 'rename')
+                  await _renameFolder(folder.id, folder.name);
+                if (action == 'delete') await _deleteFolder(folder);
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'rename', child: Text('Rename')),
+                PopupMenuItem(value: 'delete', child: Text('Delete folder')),
+              ],
+            ),
           ),
         );
       },
     );
   }
 
+  void _goBackFolder() {
+    final currentId = _folderId ?? rootFolderId;
+    if (currentId == rootFolderId) {
+      setState(() {
+        _folderId = null;
+        _selected.clear();
+      });
+      return;
+    }
+    final folder = widget.library.folders.firstWhere(
+      (candidate) => candidate.id == currentId,
+      orElse: () => const LibraryFolder(id: rootFolderId, name: 'Library'),
+    );
+    setState(() {
+      _folderId = folder.parentId ?? rootFolderId;
+      _selected.clear();
+    });
+  }
+
   Future<void> _createFolder() async {
     final name = await _askText('New folder', 'Folder name');
     if (name == null) return;
-    await _runAction(() => widget.library.createFolder(name));
+    await _runAction(
+      () => widget.library.createFolder(
+        name,
+        parentId: _folderId ?? rootFolderId,
+      ),
+    );
   }
 
   Future<void> _renameFolder(String id, String oldName) async {
@@ -710,7 +773,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
   Future<void> _deleteFolder(LibraryFolder folder) async {
     final okay = await _confirm(
       'Delete “${folder.name}”?',
-      'Files inside will move to Library.',
+      'Items and subfolders will move to the parent folder.',
     );
     if (okay) await widget.library.deleteFolder(folder.id);
   }
@@ -785,14 +848,16 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
       context: context,
       builder: (context) => SimpleDialog(
         title: const Text('Move to folder'),
-        children: widget.library.folders
-            .map(
-              (folder) => SimpleDialogOption(
-                onPressed: () => Navigator.of(context).pop(folder.id),
-                child: Text(folder.name),
-              ),
-            )
-            .toList(),
+        children: widget.library.folders.map((folder) {
+          final path = widget.library
+              .folderPath(folder.id)
+              .map((part) => part.name)
+              .join(' / ');
+          return SimpleDialogOption(
+            onPressed: () => Navigator.of(context).pop(folder.id),
+            child: Text(path),
+          );
+        }).toList(),
       ),
     );
     if (target == null) return;
@@ -867,8 +932,9 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
       await action();
     } on Object catch (error) {
       if (mounted)
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$error')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('$error')));
     }
   }
 }
@@ -887,8 +953,9 @@ class SettingsScreen extends StatelessWidget {
         children: [
           Text(
             'Appearance',
-            style: Theme.of(context).textTheme.titleMedium
-                ?.copyWith(fontWeight: FontWeight.w700),
+            style: Theme.of(
+              context,
+            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 8),
           Card(
@@ -925,8 +992,9 @@ class SettingsScreen extends StatelessWidget {
           const SizedBox(height: 22),
           Text(
             'Privacy and storage',
-            style: Theme.of(context).textTheme.titleMedium
-                ?.copyWith(fontWeight: FontWeight.w700),
+            style: Theme.of(
+              context,
+            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 8),
           Card(
@@ -941,8 +1009,9 @@ class SettingsScreen extends StatelessWidget {
           const SizedBox(height: 22),
           Text(
             'About',
-            style: Theme.of(context).textTheme.titleMedium
-                ?.copyWith(fontWeight: FontWeight.w700),
+            style: Theme.of(
+              context,
+            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 8),
           Card(
@@ -1041,8 +1110,9 @@ class _SectionHeading extends StatelessWidget {
       Expanded(
         child: Text(
           title,
-          style: Theme.of(context).textTheme.titleLarge
-              ?.copyWith(fontWeight: FontWeight.w700),
+          style: Theme.of(
+            context,
+          ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
         ),
       ),
       if (action != null)
@@ -1078,8 +1148,9 @@ class _EmptyState extends StatelessWidget {
           Text(
             title,
             textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.titleLarge
-                ?.copyWith(fontWeight: FontWeight.w700),
+            style: Theme.of(
+              context,
+            ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 7),
           Text(
