@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
@@ -9,6 +11,7 @@ import '../models/media_item.dart';
 import '../services/library_controller.dart';
 import '../services/player_device_controls.dart';
 import '../services/playback_gestures.dart';
+import '../services/subtitles.dart';
 
 class PlayerScreen extends StatefulWidget {
   const PlayerScreen({
@@ -51,6 +54,8 @@ class _PlayerScreenState extends State<PlayerScreen>
   bool _brightnessDrag = false;
   double? _levelDragStart;
   double? _levelDragStartY;
+  List<SubtitleCue> _subtitleCues = const [];
+  String? _activeSubtitle;
 
   MediaItem get _item => widget.queue[_index];
 
@@ -67,12 +72,10 @@ class _PlayerScreenState extends State<PlayerScreen>
       (_) => _savePosition(),
     );
     _uiTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
-      if (mounted &&
-          _controlsVisible &&
-          !_locked &&
-          _player?.value.isPlaying == true) {
-        setState(() {});
-      }
+      final player = _player;
+      if (!mounted || player?.value.isPlaying != true) return;
+      if (_controlsVisible && !_locked) setState(() {});
+      _updateSubtitleCue(player!.value.position);
     });
   }
 
@@ -84,6 +87,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     setState(() {
       _loading = true;
       _error = null;
+      _subtitleCues = const [];
+      _activeSubtitle = null;
     });
     final item = _item;
     try {
@@ -163,6 +168,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     });
     if (player == null || target == null || !player.value.isInitialized) return;
     await player.seekTo(target);
+    _updateSubtitleCue(target);
   }
 
   Future<void> _handleDoubleTap() async {
@@ -178,6 +184,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         offsetSeconds: -10,
       );
       await player.seekTo(target);
+      _updateSubtitleCue(target);
       _showGestureMessage('−10 seconds');
     } else if (x > width * 0.66) {
       final target = seekTargetForTap(
@@ -186,6 +193,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         offsetSeconds: 10,
       );
       await player.seekTo(target);
+      _updateSubtitleCue(target);
       _showGestureMessage('+10 seconds');
     } else {
       await _togglePlayback(player, player.value.isPlaying);
@@ -286,6 +294,46 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
   }
 
+  Future<void> _selectSubtitleFile() async {
+    try {
+      final file = await FilePicker.pickFile(
+        type: FileType.custom,
+        allowedExtensions: const ['srt', 'vtt'],
+      );
+      if (file == null) return;
+      final bytes = await file.readAsBytes();
+      final cues = parseSubtitleCues(utf8.decode(bytes, allowMalformed: true));
+      if (cues.isEmpty) {
+        throw const FormatException(
+          'No valid subtitle cues were found in that file.',
+        );
+      }
+      if (!mounted) return;
+      setState(() => _subtitleCues = cues);
+      _updateSubtitleCue(_player?.value.position ?? Duration.zero);
+      _showGestureMessage('Subtitles loaded');
+    } on Object catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('$error')));
+      }
+    }
+  }
+
+  void _clearSubtitles() {
+    setState(() {
+      _subtitleCues = const [];
+      _activeSubtitle = null;
+    });
+  }
+
+  void _updateSubtitleCue(Duration position) {
+    final cue = subtitleCueAt(_subtitleCues, position)?.text;
+    if (cue == _activeSubtitle || !mounted) return;
+    setState(() => _activeSubtitle = cue);
+  }
+
   Future<void> _toggleOrientation() async {
     _landscape = !_landscape;
     await SystemChrome.setPreferredOrientations(
@@ -383,6 +431,35 @@ class _PlayerScreenState extends State<PlayerScreen>
               if (_error case final error?) _errorView(error),
               if (_controlsVisible && !_locked && !_loading && _error == null)
                 _controls(player),
+              if (_activeSubtitle case final subtitle?)
+                Positioned(
+                  left: 20,
+                  right: 20,
+                  bottom: _controlsVisible ? 145 : 32,
+                  child: IgnorePointer(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.72),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 7,
+                        ),
+                        child: Text(
+                          subtitle,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               if (_dragTarget != null) _seekGestureOverlay(),
               if (_gestureMessage case final message?)
                 _gestureMessageOverlay(message),
@@ -485,6 +562,27 @@ class _PlayerScreenState extends State<PlayerScreen>
                     ),
                   ),
                 ),
+                if (isVideo(_item))
+                  PopupMenuButton<String>(
+                    tooltip: 'Subtitles',
+                    icon: const Icon(Icons.subtitles_outlined),
+                    color: const Color(0xFF202627),
+                    onSelected: (action) {
+                      if (action == 'load') unawaited(_selectSubtitleFile());
+                      if (action == 'off') _clearSubtitles();
+                    },
+                    itemBuilder: (_) => [
+                      const PopupMenuItem(
+                        value: 'load',
+                        child: Text('Load SRT or VTT file'),
+                      ),
+                      if (_subtitleCues.isNotEmpty)
+                        const PopupMenuItem(
+                          value: 'off',
+                          child: Text('Turn subtitles off'),
+                        ),
+                    ],
+                  ),
                 IconButton(
                   tooltip: 'Lock controls',
                   onPressed: () => setState(() {
@@ -587,6 +685,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                     ),
                     onChangeEnd: (ms) async {
                       await player?.seekTo(Duration(milliseconds: ms.round()));
+                      _updateSubtitleCue(Duration(milliseconds: ms.round()));
                       if (mounted) setState(() => _scrubPosition = null);
                     },
                   ),
@@ -687,6 +786,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         ? player.value.duration
         : target;
     await player.seekTo(clamped);
+    _updateSubtitleCue(clamped);
   }
 
   Future<void> _togglePlayback(

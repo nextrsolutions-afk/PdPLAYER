@@ -48,11 +48,11 @@ All selected packages are free/open-source and no paid backend is needed. Device
 | Feature | Status |
 | --- | --- |
 | Local imported media playback | Implemented in source; not run here |
-| Playback resume, speed/seek controls, horizontal seek and double-tap seek, vertical brightness/volume gestures | Implemented in Flutter and Android/iOS source; gesture math tested; native build and device playback not run here |
+| Playback resume, speed/seek controls, horizontal seek and double-tap seek, vertical brightness/volume gestures, external SRT/VTT subtitles | Implemented in Flutter and Android/iOS source; helper logic tested; native build and device playback not run here |
 | Local JSON library, nested folders, recents, favorites | Implemented in source; 14 unit/widget tests pass; not run on a device here |
 | Manage imported files (rename, duplicate, move, delete, multi-select) | Implemented in source; not run here |
 | External storage and full device library scanning | Pending native SAF/document-provider work |
-| Multi-audio, subtitles, PiP, background audio session | Pending native implementations |
+| Embedded multi-audio/subtitle tracks, PiP, background audio session | Pending native implementations |
 | Automated and device tests | 16 unit/widget tests pass; `flutter analyze` clean; integration and playback require a device |
 | Android APK / iOS build | APK not built because Android SDK license acceptance was declined; iOS still requires a Mac |
 
