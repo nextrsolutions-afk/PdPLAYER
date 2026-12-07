@@ -1,0 +1,61 @@
+# PD PLAYER
+
+PD PLAYER is being built as a local-first Android and iOS media player with a file manager. The current source foundation imports selected media into the app's private library, plays it through the platform player, and manages that imported library.
+
+## Current state
+
+- Source implementation for media import, local library persistence, videos/music filters, folders, recents, favorites, search, sorting, multi-select, rename, duplicate, move between app folders, delete, playback resume, speed selection, horizontal seek gestures, double-tap seek/playback, orientation toggle, and theme selection. All 11 unit/widget tests pass, and `flutter analyze` reports no issues.
+- Standard Android and iOS project shells are generated. Flutter 3.50.0 / Dart 3.14.0 are installed on D:. No Android SDK, Java, or adb is installed. The user chose not to accept Android SDK license terms, so no Android SDK platform packages or APK were installed/built.
+- The generated iOS project currently targets iOS 15.0. It still needs a Mac with Xcode for a real iOS build.
+- The full device library scanner and unrestricted file-manager access are not implemented. Android folder access needs SAF tree URI handling; iOS folder access needs security-scoped URLs/bookmarks. The current file manager operates on app-imported copies.
+- Subtitles, audio-track selection, brightness/volume gestures, picture-in-picture, background audio controls, and system media-session integration are pending.
+- No APK, IPA, or device verification is claimed.
+
+## Build prerequisites
+
+For Android builds, install a compatible JDK and Android SDK, and accept the applicable Android SDK license terms. This chat stopped before that acceptance, so no APK is included. The current shell uses Flutter 3.50 and stores the Flutter SDK on D:. iOS builds require macOS, Xcode, and Apple's applicable signing setup.
+
+The current dependencies are Flutter-published BSD-3-Clause packages (`material_ui`, `video_player`, `path_provider`, and `shared_preferences`) plus the MIT-licensed `file_picker`. They are free to use; no account, network service, ads, or paid API is required by the app. The app itself does not upload files; device backup behavior remains controlled by the operating system.
+
+## Run and verify when the toolchain is available
+
+On the inspected Windows PC, Flutter and its package cache are on D:. In PowerShell, set the paths and run the source checks:
+
+```powershell
+$env:PATH = 'D:\PDPlayerBuildTools\flutter\bin;' + $env:PATH
+$env:PUB_CACHE = 'D:\PDPlayerBuildTools\pub-cache'
+flutter pub get
+flutter analyze
+flutter test
+```
+
+The app-launch integration test is included as source, but it was not run. Do not run Android build or launch commands until the Android SDK is installed and its license terms are accepted. A physical device is also needed for playback checks. iOS builds require a Mac with Xcode and applicable signing setup.
+
+The source includes unit, widget, and app-launch integration tests. The app-launch integration test is source-only; integration and playback checks need a connected device. No Android/ADB/MTP device appeared in the current Windows device listing.
+
+## Project structure
+
+```text
+lib/
+  app.dart
+  main.dart
+  models/media_item.dart
+  services/library_controller.dart
+  services/playback_gestures.dart
+  screens/library_shell.dart
+  screens/player_screen.dart
+  widgets/media_tile.dart
+test/
+  app_navigation_test.dart
+  media_item_test.dart
+  media_tile_test.dart
+  library_controller_test.dart
+  playback_gestures_test.dart
+integration_test/
+  app_smoke_test.dart
+```
+
+## Format support
+
+The app does not promise universal codec support. Actual playback depends on the device decoder and operating system. The current player uses Flutter's `video_player`, which delegates to ExoPlayer on Android and AVPlayer on iOS.
+
