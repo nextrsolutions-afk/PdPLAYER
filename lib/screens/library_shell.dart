@@ -773,7 +773,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
   Future<void> _deleteFolder(LibraryFolder folder) async {
     final okay = await _confirm(
       'Delete “${folder.name}”?',
-      'Items and subfolders will move to the parent folder.',
+      'Items and subfolders will move to the parent folder. Duplicate folder names will get a suffix.',
     );
     if (okay) await widget.library.deleteFolder(folder.id);
   }

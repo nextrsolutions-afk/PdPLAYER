@@ -319,7 +319,12 @@ class LibraryController extends ChangeNotifier {
     _folders.removeWhere((folder) => folder.id == id);
     for (var i = 0; i < _folders.length; i++) {
       if (_folders[i].parentId == id) {
-        _folders[i] = _folders[i].copyWith(parentId: parentId);
+        final name = _availableFolderName(
+          _folders[i].name,
+          parentId,
+          excludingId: _folders[i].id,
+        );
+        _folders[i] = _folders[i].copyWith(name: name, parentId: parentId);
       }
     }
     for (var i = 0; i < _items.length; i++) {
@@ -392,6 +397,25 @@ class LibraryController extends ChangeNotifier {
     final dot = name.lastIndexOf('.');
     if (dot <= 0) return '$name copy';
     return '${name.substring(0, dot)} copy${name.substring(dot)}';
+  }
+
+  String _availableFolderName(
+    String name,
+    String parentId, {
+    required String excludingId,
+  }) {
+    var candidate = name;
+    var suffix = 2;
+    while (_folders.any(
+      (folder) =>
+          folder.id != excludingId &&
+          folder.parentId == parentId &&
+          folder.name.toLowerCase() == candidate.toLowerCase(),
+    )) {
+      candidate = '$name ($suffix)';
+      suffix++;
+    }
+    return candidate;
   }
 
   Future<void> _load() async {

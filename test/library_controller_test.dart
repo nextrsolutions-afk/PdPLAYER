@@ -108,13 +108,14 @@ void main() {
     test(
       'deleting a parent preserves children and moves its own items up',
       () async {
+        await library.createFolder('2026');
         await library.createFolder('Concerts');
         final parent = library.folders.singleWhere(
           (folder) => folder.name == 'Concerts',
         );
         await library.createFolder('2026', parentId: parent.id);
         final child = library.folders.singleWhere(
-          (folder) => folder.name == '2026',
+          (folder) => folder.name == '2026' && folder.parentId == parent.id,
         );
         await library.moveItems([source.id], parent.id);
 
@@ -131,9 +132,13 @@ void main() {
               .parentId,
           rootFolderId,
         );
+        expect(
+          library.folders.singleWhere((folder) => folder.id == child.id).name,
+          '2026 (2)',
+        );
         expect(library.folderPath(child.id).map((folder) => folder.name), [
           'Library',
-          '2026',
+          '2026 (2)',
         ]);
       },
     );
