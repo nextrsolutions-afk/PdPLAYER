@@ -26,6 +26,20 @@ Duration seekTargetForTap({
   duration,
 );
 
+double levelForVerticalDrag({
+  required double startLevel,
+  required double dragDeltaY,
+  required double screenHeight,
+}) {
+  final safeLevel = startLevel.isFinite
+      ? startLevel.clamp(0.0, 1.0).toDouble()
+      : 0.0;
+  if (!dragDeltaY.isFinite || !screenHeight.isFinite || screenHeight <= 0) {
+    return safeLevel;
+  }
+  return (safeLevel - dragDeltaY / screenHeight).clamp(0.0, 1.0).toDouble();
+}
+
 Duration _clampPosition(Duration position, Duration duration) {
   if (duration <= Duration.zero || position <= Duration.zero) {
     return Duration.zero;

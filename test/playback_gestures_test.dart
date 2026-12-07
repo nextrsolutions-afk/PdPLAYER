@@ -74,4 +74,48 @@ void main() {
       );
     });
   });
+
+  group('vertical level gestures', () {
+    test('drag up raises and drag down lowers the level', () {
+      expect(
+        levelForVerticalDrag(
+          startLevel: 0.5,
+          dragDeltaY: -100,
+          screenHeight: 400,
+        ),
+        0.75,
+      );
+      expect(
+        levelForVerticalDrag(
+          startLevel: 0.8,
+          dragDeltaY: 100,
+          screenHeight: 400,
+        ),
+        0.55,
+      );
+    });
+
+    test('vertical level gestures clamp and handle invalid screen heights', () {
+      expect(
+        levelForVerticalDrag(
+          startLevel: 0.9,
+          dragDeltaY: -300,
+          screenHeight: 400,
+        ),
+        1.0,
+      );
+      expect(
+        levelForVerticalDrag(
+          startLevel: 0.2,
+          dragDeltaY: 200,
+          screenHeight: 400,
+        ),
+        0.0,
+      );
+      expect(
+        levelForVerticalDrag(startLevel: 0.4, dragDeltaY: 200, screenHeight: 0),
+        0.4,
+      );
+    });
+  });
 }

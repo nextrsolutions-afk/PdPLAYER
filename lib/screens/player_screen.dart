@@ -7,6 +7,7 @@ import 'package:video_player/video_player.dart';
 
 import '../models/media_item.dart';
 import '../services/library_controller.dart';
+import '../services/player_device_controls.dart';
 import '../services/playback_gestures.dart';
 
 class PlayerScreen extends StatefulWidget {
@@ -44,6 +45,12 @@ class _PlayerScreenState extends State<PlayerScreen>
   Offset? _doubleTapPosition;
   String? _gestureMessage;
   Timer? _gestureMessageTimer;
+  double _brightness = 0.5;
+  double _volume = 1;
+  bool _brightnessLoaded = false;
+  bool _brightnessDrag = false;
+  double? _levelDragStart;
+  double? _levelDragStartY;
 
   MediaItem get _item => widget.queue[_index];
 
@@ -53,6 +60,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     WidgetsBinding.instance.addObserver(this);
     _index = widget.startIndex.clamp(0, widget.queue.length - 1).toInt();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    unawaited(_readBrightness());
     _loadItem();
     _saveTimer = Timer.periodic(
       const Duration(seconds: 5),
@@ -85,6 +93,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       _player = player;
       await player.initialize();
       if (!mounted || player != _player) return;
+      _volume = player.value.volume;
       final resumeAt = Duration(milliseconds: item.resumeMs);
       if (item.resumeMs > 0 &&
           resumeAt < player.value.duration - const Duration(seconds: 3)) {
@@ -193,6 +202,90 @@ class _PlayerScreenState extends State<PlayerScreen>
     });
   }
 
+  Future<void> _readBrightness() async {
+    try {
+      final brightness = await PlayerDeviceControls.readBrightness();
+      if (!mounted) return;
+      setState(() {
+        _brightness = brightness;
+        _brightnessLoaded = true;
+      });
+    } on PlatformException {
+      // Brightness gestures stay unavailable if the platform channel fails.
+    }
+  }
+
+  void _beginLevelDrag(DragStartDetails details) {
+    if (_locked) return;
+    final player = _player;
+    if (player == null || !player.value.isInitialized) return;
+    _brightnessDrag =
+        details.localPosition.dx < MediaQuery.sizeOf(context).width / 2;
+    if (_brightnessDrag && !_brightnessLoaded) return;
+    _levelDragStart = _brightnessDrag ? _brightness : _volume;
+    _levelDragStartY = details.localPosition.dy;
+  }
+
+  void _updateLevelDrag(DragUpdateDetails details) {
+    final start = _levelDragStart;
+    final startY = _levelDragStartY;
+    if (_locked || start == null || startY == null) return;
+    final level = levelForVerticalDrag(
+      startLevel: start,
+      dragDeltaY: details.localPosition.dy - startY,
+      screenHeight: MediaQuery.sizeOf(context).height,
+    );
+    if (_brightnessDrag) {
+      setState(() => _brightness = level);
+      unawaited(_setDeviceBrightness(level));
+      _showGestureMessage('Brightness ${(level * 100).round()}%');
+    } else {
+      setState(() => _volume = level);
+      unawaited(_setPlayerVolume(level));
+      _showGestureMessage('Volume ${(level * 100).round()}%');
+    }
+  }
+
+  Future<void> _setDeviceBrightness(double value) async {
+    try {
+      await PlayerDeviceControls.setBrightness(value);
+    } on PlatformException {
+      // Keep playback available if the operating system rejects the change.
+    }
+  }
+
+  Future<void> _setPlayerVolume(double value) async {
+    try {
+      await _player?.setVolume(value);
+    } on PlatformException {
+      // Keep playback available if the native player rejects the change.
+    }
+  }
+
+  void _finishLevelDrag(DragEndDetails details) {
+    final start = _levelDragStart;
+    if (start == null) return;
+    final level = _brightnessDrag ? _brightness : _volume;
+    _levelDragStart = null;
+    _levelDragStartY = null;
+    _showGestureMessage(
+      '${_brightnessDrag ? 'Brightness' : 'Volume'} ${(level * 100).round()}%',
+    );
+  }
+
+  void _cancelLevelDrag() {
+    _levelDragStart = null;
+    _levelDragStartY = null;
+  }
+
+  Future<void> _restoreBrightness() async {
+    try {
+      await PlayerDeviceControls.restoreBrightness();
+    } on PlatformException {
+      // The display will retain its system brightness if restoration fails.
+    }
+  }
+
   Future<void> _toggleOrientation() async {
     _landscape = !_landscape;
     await SystemChrome.setPreferredOrientations(
@@ -230,6 +323,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _gestureMessageTimer?.cancel();
     _savePosition();
     _player?.dispose();
+    if (_brightnessLoaded) unawaited(_restoreBrightness());
     SystemChrome.setPreferredOrientations(const [
       DeviceOrientation.portraitUp,
       DeviceOrientation.portraitDown,
@@ -260,6 +354,10 @@ class _PlayerScreenState extends State<PlayerScreen>
           onHorizontalDragStart: _beginSeekDrag,
           onHorizontalDragUpdate: _updateSeekDrag,
           onHorizontalDragEnd: _finishSeekDrag,
+          onVerticalDragStart: _beginLevelDrag,
+          onVerticalDragUpdate: _updateLevelDrag,
+          onVerticalDragEnd: _finishLevelDrag,
+          onVerticalDragCancel: _cancelLevelDrag,
           child: Stack(
             fit: StackFit.expand,
             children: [
