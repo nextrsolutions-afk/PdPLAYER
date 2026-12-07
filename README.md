@@ -58,4 +58,3 @@ integration_test/
 ## Format support
 
 The app does not promise universal codec support. Actual playback depends on the device decoder and operating system. The current player uses Flutter's `video_player`, which delegates to ExoPlayer on Android and AVPlayer on iOS.
-

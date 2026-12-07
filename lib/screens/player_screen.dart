@@ -1,0 +1,612 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+import 'package:video_player/video_player.dart';
+
+import '../models/media_item.dart';
+import '../services/library_controller.dart';
+import '../services/playback_gestures.dart';
+
+class PlayerScreen extends StatefulWidget {
+  const PlayerScreen({
+    required this.library,
+    required this.queue,
+    required this.startIndex,
+    super.key,
+  });
+
+  final LibraryController library;
+  final List<MediaItem> queue;
+  final int startIndex;
+
+  @override
+  State<PlayerScreen> createState() => _PlayerScreenState();
+}
+
+class _PlayerScreenState extends State<PlayerScreen>
+    with WidgetsBindingObserver {
+  VideoPlayerController? _player;
+  Timer? _saveTimer;
+  Timer? _uiTimer;
+  late int _index;
+  bool _loading = true;
+  bool _controlsVisible = true;
+  bool _locked = false;
+  bool _landscape = false;
+  String? _error;
+  double _speed = 1;
+  Duration? _scrubPosition;
+  double _dragDistance = 0;
+  Duration? _dragStartPosition;
+  Duration? _dragTarget;
+  Offset? _doubleTapPosition;
+  String? _gestureMessage;
+  Timer? _gestureMessageTimer;
+
+  MediaItem get _item => widget.queue[_index];
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _index = widget.startIndex.clamp(0, widget.queue.length - 1).toInt();
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    _loadItem();
+    _saveTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => _savePosition(),
+    );
+    _uiTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
+      if (mounted &&
+          _controlsVisible &&
+          !_locked &&
+          _player?.value.isPlaying == true) {
+        setState(() {});
+      }
+    });
+  }
+
+  Future<void> _loadItem() async {
+    final old = _player;
+    _player = null;
+    await old?.dispose();
+    if (!mounted) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    final item = _item;
+    try {
+      final player = VideoPlayerController.file(
+        File(widget.library.pathFor(item)),
+      );
+      _player = player;
+      await player.initialize();
+      if (!mounted || player != _player) return;
+      final resumeAt = Duration(milliseconds: item.resumeMs);
+      if (item.resumeMs > 0 &&
+          resumeAt < player.value.duration - const Duration(seconds: 3)) {
+        await player.seekTo(resumeAt);
+      }
+      await player.setPlaybackSpeed(_speed);
+      await widget.library.recordOpened(
+        item.id,
+        duration: player.value.duration,
+      );
+      await player.play();
+      setState(() => _loading = false);
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'This file could not be played on this device.\n$error';
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _savePosition() async {
+    final player = _player;
+    if (player == null || !player.value.isInitialized) return;
+    await widget.library.saveResumePosition(_item.id, player.value.position);
+  }
+
+  Future<void> _step(int delta) async {
+    final next = _index + delta;
+    if (next < 0 || next >= widget.queue.length) return;
+    await _savePosition();
+    setState(() {
+      _index = next;
+      _scrubPosition = null;
+    });
+    await _loadItem();
+  }
+
+  void _beginSeekDrag(DragStartDetails details) {
+    final player = _player;
+    if (_locked || player == null || !player.value.isInitialized) return;
+    _dragDistance = 0;
+    _dragStartPosition = player.value.position;
+    setState(() => _dragTarget = player.value.position);
+  }
+
+  void _updateSeekDrag(DragUpdateDetails details) {
+    final player = _player;
+    final start = _dragStartPosition;
+    if (_locked || player == null || start == null) return;
+    _dragDistance += details.delta.dx;
+    final target = seekTargetForDrag(
+      position: start,
+      duration: player.value.duration,
+      dragDeltaX: _dragDistance,
+      screenWidth: MediaQuery.sizeOf(context).width,
+    );
+    setState(() => _dragTarget = target);
+  }
+
+  Future<void> _finishSeekDrag(DragEndDetails details) async {
+    final player = _player;
+    final target = _dragTarget;
+    setState(() {
+      _dragStartPosition = null;
+      _dragTarget = null;
+    });
+    if (player == null || target == null || !player.value.isInitialized) return;
+    await player.seekTo(target);
+  }
+
+  Future<void> _handleDoubleTap() async {
+    if (_locked) return;
+    final player = _player;
+    if (player == null || !player.value.isInitialized) return;
+    final width = MediaQuery.sizeOf(context).width;
+    final x = _doubleTapPosition?.dx ?? width / 2;
+    if (x < width * 0.34) {
+      final target = seekTargetForTap(
+        position: player.value.position,
+        duration: player.value.duration,
+        offsetSeconds: -10,
+      );
+      await player.seekTo(target);
+      _showGestureMessage('−10 seconds');
+    } else if (x > width * 0.66) {
+      final target = seekTargetForTap(
+        position: player.value.position,
+        duration: player.value.duration,
+        offsetSeconds: 10,
+      );
+      await player.seekTo(target);
+      _showGestureMessage('+10 seconds');
+    } else {
+      await _togglePlayback(player, player.value.isPlaying);
+      _showGestureMessage(player.value.isPlaying ? 'Playing' : 'Paused');
+    }
+  }
+
+  void _showGestureMessage(String message) {
+    if (!mounted) return;
+    _gestureMessageTimer?.cancel();
+    setState(() => _gestureMessage = message);
+    _gestureMessageTimer = Timer(const Duration(milliseconds: 850), () {
+      if (mounted) setState(() => _gestureMessage = null);
+    });
+  }
+
+  Future<void> _toggleOrientation() async {
+    _landscape = !_landscape;
+    await SystemChrome.setPreferredOrientations(
+      _landscape
+          ? const [
+              DeviceOrientation.landscapeLeft,
+              DeviceOrientation.landscapeRight,
+            ]
+          : const [
+              DeviceOrientation.portraitUp,
+              DeviceOrientation.portraitDown,
+              DeviceOrientation.landscapeLeft,
+              DeviceOrientation.landscapeRight,
+            ],
+    );
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      _player?.pause();
+      _savePosition();
+    } else if (state == AppLifecycleState.resumed && mounted) {
+      setState(() {});
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _saveTimer?.cancel();
+    _uiTimer?.cancel();
+    _gestureMessageTimer?.cancel();
+    _savePosition();
+    _player?.dispose();
+    SystemChrome.setPreferredOrientations(const [
+      DeviceOrientation.portraitUp,
+      DeviceOrientation.portraitDown,
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ]);
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final player = _player;
+    final isAudio = _item.kind == MediaKind.audio;
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: SafeArea(
+        top: false,
+        bottom: false,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            if (!_locked) setState(() => _controlsVisible = !_controlsVisible);
+          },
+          onDoubleTapDown: (details) =>
+              _doubleTapPosition = details.localPosition,
+          onDoubleTap: _handleDoubleTap,
+          onHorizontalDragStart: _beginSeekDrag,
+          onHorizontalDragUpdate: _updateSeekDrag,
+          onHorizontalDragEnd: _finishSeekDrag,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (!isAudio && player != null && player.value.isInitialized)
+                Center(
+                  child: AspectRatio(
+                    aspectRatio: player.value.aspectRatio,
+                    child: VideoPlayer(player),
+                  ),
+                )
+              else
+                Center(
+                  child: Icon(
+                    isAudio ? Icons.graphic_eq_rounded : Icons.movie_outlined,
+                    color: const Color(0xFF76E7B2),
+                    size: 90,
+                  ),
+                ),
+              if (_loading)
+                const Center(
+                  child: CircularProgressIndicator(color: Color(0xFF76E7B2)),
+                ),
+              if (_error case final error?) _errorView(error),
+              if (_controlsVisible && !_locked && !_loading && _error == null)
+                _controls(player),
+              if (_dragTarget != null) _seekGestureOverlay(),
+              if (_gestureMessage case final message?)
+                _gestureMessageOverlay(message),
+              if (_locked && !_loading && _error == null)
+                Positioned(
+                  right: 22,
+                  top: 36,
+                  child: IconButton.filledTonal(
+                    onPressed: () => setState(() {
+                      _locked = false;
+                      _controlsVisible = true;
+                    }),
+                    tooltip: 'Unlock controls',
+                    icon: const Icon(Icons.lock_open_rounded),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _seekGestureOverlay() {
+    final start = _dragStartPosition ?? Duration.zero;
+    final target = _dragTarget ?? start;
+    final deltaMs = target.inMilliseconds - start.inMilliseconds;
+    final amount = _time(Duration(milliseconds: deltaMs.abs()));
+    return IgnorePointer(
+      child: Center(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.74),
+            borderRadius: BorderRadius.circular(18),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 13),
+            child: Text(
+              '${deltaMs < 0 ? '−' : '+'}$amount',
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 20,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _gestureMessageOverlay(String message) => IgnorePointer(
+    child: Center(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.74),
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 13),
+          child: Text(
+            message,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 18,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  Widget _controls(VideoPlayerController? player) {
+    final value = player?.value;
+    final position = _scrubPosition ?? value?.position ?? Duration.zero;
+    final duration = value?.duration ?? Duration.zero;
+    final maxMs = duration.inMilliseconds.clamp(1, 1 << 31);
+    return ColoredBox(
+      color: Colors.black.withValues(alpha: 0.36),
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 20, 10, 8),
+            child: Row(
+              children: [
+                IconButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  color: Colors.white,
+                  icon: const Icon(Icons.close_rounded),
+                ),
+                Expanded(
+                  child: Text(
+                    _item.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Lock controls',
+                  onPressed: () => setState(() {
+                    _locked = true;
+                    _controlsVisible = false;
+                  }),
+                  color: Colors.white,
+                  icon: const Icon(Icons.lock_outline_rounded),
+                ),
+                IconButton(
+                  tooltip: _landscape ? 'Allow rotation' : 'Rotate screen',
+                  onPressed: _toggleOrientation,
+                  color: Colors.white,
+                  icon: const Icon(Icons.screen_rotation_rounded),
+                ),
+              ],
+            ),
+          ),
+          const Spacer(),
+          if (isVideo(_item))
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                IconButton(
+                  onPressed: () => _seekRelative(player, -10),
+                  color: Colors.white,
+                  iconSize: 34,
+                  icon: const Icon(Icons.replay_10_rounded),
+                ),
+                const SizedBox(width: 34),
+                IconButton.filled(
+                  onPressed: value == null
+                      ? null
+                      : () => _togglePlayback(player, value.isPlaying),
+                  iconSize: 34,
+                  style: IconButton.styleFrom(
+                    backgroundColor: const Color(0xFF76E7B2),
+                    foregroundColor: Colors.black,
+                  ),
+                  icon: Icon(
+                    value?.isPlaying == true
+                        ? Icons.pause_rounded
+                        : Icons.play_arrow_rounded,
+                  ),
+                ),
+                const SizedBox(width: 34),
+                IconButton(
+                  onPressed: () => _seekRelative(player, 10),
+                  color: Colors.white,
+                  iconSize: 34,
+                  icon: const Icon(Icons.forward_10_rounded),
+                ),
+              ],
+            )
+          else
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                IconButton(
+                  onPressed: () => _step(-1),
+                  color: Colors.white,
+                  iconSize: 34,
+                  icon: const Icon(Icons.skip_previous_rounded),
+                ),
+                IconButton.filled(
+                  onPressed: value == null
+                      ? null
+                      : () => _togglePlayback(player, value.isPlaying),
+                  iconSize: 34,
+                  style: IconButton.styleFrom(
+                    backgroundColor: const Color(0xFF76E7B2),
+                    foregroundColor: Colors.black,
+                  ),
+                  icon: Icon(
+                    value?.isPlaying == true
+                        ? Icons.pause_rounded
+                        : Icons.play_arrow_rounded,
+                  ),
+                ),
+                IconButton(
+                  onPressed: () => _step(1),
+                  color: Colors.white,
+                  iconSize: 34,
+                  icon: const Icon(Icons.skip_next_rounded),
+                ),
+              ],
+            ),
+          const Spacer(),
+          if (value != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(22, 0, 22, 14),
+              child: Column(
+                children: [
+                  Slider(
+                    min: 0,
+                    max: maxMs.toDouble(),
+                    value: position.inMilliseconds.clamp(0, maxMs).toDouble(),
+                    onChanged: (ms) => setState(
+                      () => _scrubPosition = Duration(milliseconds: ms.round()),
+                    ),
+                    onChangeEnd: (ms) async {
+                      await player?.seekTo(Duration(milliseconds: ms.round()));
+                      if (mounted) setState(() => _scrubPosition = null);
+                    },
+                  ),
+                  Row(
+                    children: [
+                      Text(
+                        _time(position),
+                        style: const TextStyle(color: Colors.white70),
+                      ),
+                      const Spacer(),
+                      PopupMenuButton<double>(
+                        tooltip: 'Playback speed',
+                        initialValue: _speed,
+                        onSelected: (speed) async {
+                          setState(() => _speed = speed);
+                          await player?.setPlaybackSpeed(speed);
+                        },
+                        itemBuilder: (context) =>
+                            const <double>[0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+                                .map(
+                                  (speed) => PopupMenuItem(
+                                    value: speed,
+                                    child: Text('${speed}×'),
+                                  ),
+                                )
+                                .toList(),
+                        child: Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Text(
+                            '${_speed}×',
+                            style: const TextStyle(color: Colors.white),
+                          ),
+                        ),
+                      ),
+                      const Spacer(),
+                      Text(
+                        _time(duration),
+                        style: const TextStyle(color: Colors.white70),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _errorView(String message) => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(32),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(
+            Icons.error_outline_rounded,
+            color: Color(0xFF76E7B2),
+            size: 44,
+          ),
+          const SizedBox(height: 14),
+          const Text(
+            'Playback failed',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 20,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: Colors.white70),
+          ),
+          const SizedBox(height: 18),
+          FilledButton.tonal(
+            onPressed: _loadItem,
+            child: const Text('Try again'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  bool isVideo(MediaItem item) => item.kind == MediaKind.video;
+
+  Future<void> _seekRelative(VideoPlayerController? player, int seconds) async {
+    if (player == null || !player.value.isInitialized) return;
+    final target = player.value.position + Duration(seconds: seconds);
+    final clamped = target < Duration.zero
+        ? Duration.zero
+        : target > player.value.duration
+        ? player.value.duration
+        : target;
+    await player.seekTo(clamped);
+  }
+
+  Future<void> _togglePlayback(
+    VideoPlayerController? player,
+    bool isPlaying,
+  ) async {
+    if (isPlaying) {
+      await player?.pause();
+    } else {
+      await player?.play();
+    }
+    if (mounted) setState(() {});
+  }
+
+  String _time(Duration duration) {
+    final hours = duration.inHours;
+    final minutes = duration.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final seconds = duration.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return hours > 0 ? '$hours:$minutes:$seconds' : '$minutes:$seconds';
+  }
+}
