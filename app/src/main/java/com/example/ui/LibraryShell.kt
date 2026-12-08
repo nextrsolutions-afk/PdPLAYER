@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.content.Intent
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -74,6 +76,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.model.FileCategory
+import com.example.model.FileEntry
 import com.example.model.MediaItem
 import com.example.model.MediaKind
 import com.example.model.ROOT_FOLDER_ID
@@ -84,13 +88,20 @@ import com.example.ui.components.ImportingProgressDialog
 import com.example.ui.components.LibraryLoadingSkeleton
 import com.example.ui.components.rememberReducedMotion
 import com.example.ui.screens.ArchiveManagerScreen
+import com.example.ui.screens.DuplicatesScreen
 import com.example.ui.screens.FileManagerScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.ImageViewerScreen
+import com.example.ui.screens.InstalledAppsScreen
+import com.example.ui.screens.LargeFilesScreen
 import com.example.ui.screens.MediaCategoryScreen
+import com.example.ui.screens.OldMediaScreen
 import com.example.ui.screens.PdfViewerScreen
 import com.example.ui.screens.PlayerScreen
+import com.example.ui.screens.RecycleBinScreen
+import com.example.ui.screens.SafBrowserScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.StorageDashboardScreen
 import com.example.ui.screens.TextViewerScreen
 
 enum class LibraryTab(
@@ -105,12 +116,21 @@ enum class LibraryTab(
     SETTINGS("Settings", Icons.Filled.Tune, Icons.Outlined.Tune)
 }
 
+private enum class FileToolRoute {
+    STORAGE_DASHBOARD,
+    LARGE_FILES,
+    DUPLICATES,
+    OLD_MEDIA,
+    RECYCLE_BIN,
+    INSTALLED_APPS
+}
+
 @Composable
 fun LibraryShell(
     viewModel: LibraryViewModel,
     isInPipMode: Boolean,
-    onLaunchFilePicker: (String) -> Unit,
     onLaunchPhotoPicker: (String) -> Unit = {},
+    onLaunchFilePicker: (String) -> Unit,
     onLaunchFolderCopyPicker: (String) -> Unit,
     onLaunchLinkExternalFolder: () -> Unit,
     onLaunchSubtitlePicker: () -> Unit,
@@ -123,12 +143,22 @@ fun LibraryShell(
     val controller by viewModel.controllerFlow.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val importing by viewModel.importing.collectAsStateWithLifecycle()
-    val activeViewer by viewModel.fileTools.activeViewer.collectAsStateWithLifecycle()
+
+    val storageOverview by viewModel.fileTools.storageOverview.collectAsStateWithLifecycle()
+    val largeFilesState by viewModel.fileTools.largeFiles.collectAsStateWithLifecycle()
+    val duplicatesState by viewModel.fileTools.duplicates.collectAsStateWithLifecycle()
+    val oldMediaState by viewModel.fileTools.oldMedia.collectAsStateWithLifecycle()
     val archiveState by viewModel.fileTools.archive.collectAsStateWithLifecycle()
+    val installedAppsState by viewModel.fileTools.installedApps.collectAsStateWithLifecycle()
+    val safBrowserState by viewModel.fileTools.safBrowser.collectAsStateWithLifecycle()
+    val activeViewer by viewModel.fileTools.activeViewer.collectAsStateWithLifecycle()
+
     val reducedMotion = rememberReducedMotion()
 
     var currentTab by remember { mutableStateOf(LibraryTab.HOME) }
     var importSheetTargetFolder by remember { mutableStateOf<String?>(null) }
+    var activeToolRoute by remember { mutableStateOf<FileToolRoute?>(null) }
+    var requestedCategoryFilter by remember { mutableStateOf<FileCategory?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     val openMediaWithPermissions: (List<MediaItem>, Int) -> Unit = { queue, idx ->
@@ -138,6 +168,39 @@ fun LibraryShell(
             }
         }
         viewModel.openPlayer(queue, idx)
+    }
+
+    val openEntryWithPermissions: (FileEntry) -> Unit = { entry ->
+        if (entry.category == FileCategory.AUDIO && state.preferences.backgroundAudioEnabled) {
+            onEnsureNotificationPermissionIfNeeded(MediaKind.AUDIO)
+        }
+        viewModel.openFileEntry(entry)
+    }
+
+    fun shareEntries(entries: List<FileEntry>) {
+        val shareIntent = viewModel.fileTools.buildShareIntent(entries)
+        if (shareIntent == null) {
+            viewModel.showToast("Selected files cannot be shared.")
+            return
+        }
+        try {
+            context.startActivity(Intent.createChooser(shareIntent, "Share"))
+        } catch (_: Exception) {
+            viewModel.showToast("No app found to handle sharing.")
+        }
+    }
+
+    fun openExternal(entry: FileEntry) {
+        val intent = viewModel.fileTools.buildExternalOpenIntent(entry)
+        if (intent == null) {
+            viewModel.showToast("No compatible app found for ${entry.name}.")
+            return
+        }
+        try {
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            viewModel.showToast("Could not open ${entry.name} externally.")
+        }
     }
 
     LaunchedEffect(toastMessage) {
@@ -151,6 +214,11 @@ fun LibraryShell(
         return
     }
 
+    val hasFullscreenOverlay = activeToolRoute != null ||
+        safBrowserState.treeUri != null ||
+        activeViewer != null ||
+        playerState.isOpen
+
     Box(modifier = Modifier.fillMaxSize()) {
         if (!isInPipMode) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -159,7 +227,11 @@ fun LibraryShell(
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
                     contentWindowInsets = WindowInsets.safeDrawing,
-                    snackbarHost = { SnackbarHost(snackbarHostState) },
+                    snackbarHost = {
+                        if (!hasFullscreenOverlay) {
+                            SnackbarHost(snackbarHostState)
+                        }
+                    },
                     bottomBar = {
                         if (!useRail) {
                             Column {
@@ -294,24 +366,33 @@ fun LibraryShell(
                                             onRemoveFromPlaylist = { plId, itemId -> viewModel.removeFromPlaylist(plId, itemId) },
                                             onDeletePlaylist = { plId -> viewModel.deletePlaylist(plId) },
                                             thumbnailLoader = viewModel::loadThumbnail,
-                                            fileTools = viewModel.fileTools,
-                                            installedAppsRepo = viewModel.installedAppsRepo,
-                                            onOpenFileEntry = { entry, listContext ->
-                                                if (entry.mediaKindOrNull == MediaKind.AUDIO && state.preferences.backgroundAudioEnabled) {
-                                                    onEnsureNotificationPermissionIfNeeded(MediaKind.AUDIO)
-                                                }
-                                                viewModel.openFileEntry(entry, listContext)
+                                            storageOverview = storageOverview,
+                                            loadEntryThumbnail = viewModel.fileTools::loadThumbnail,
+                                            requestedCategoryFilter = requestedCategoryFilter,
+                                            onClearRequestedCategory = { requestedCategoryFilter = null },
+                                            onOpenFile = openEntryWithPermissions,
+                                            onCopyItems = { ids, folderId -> viewModel.copyItems(ids, folderId) },
+                                            onCreateTextFile = { fileName, content, folderId ->
+                                                viewModel.createTextFile(fileName, content, folderId)
                                             },
-                                            onCopyItems = { ids, fid -> viewModel.copyItems(ids, fid) },
-                                            onCreateTextFile = { name, content, fid -> viewModel.createTextFile(name, content, fid) },
-                                            onRestoreFromRecycleBin = { ids -> viewModel.restoreFromRecycleBin(ids) },
-                                            onPermanentDeleteRecycleBin = { ids -> viewModel.permanentlyDeleteFromRecycleBin(ids) },
-                                            onEmptyRecycleBin = { viewModel.emptyRecycleBin() },
-                                            onLinkExternalFolder = onLaunchLinkExternalFolder,
-                                            onImportSafFile = { uri, fid -> viewModel.importFiles(listOf(uri), fid) },
-                                            onComputeSha256 = { entry -> viewModel.computeEntrySha256(entry) },
-                                            onToast = { viewModel.showToast(it) },
-                                            loadFileThumbnail = viewModel::loadFileThumbnail
+                                            onShareFiles = ::shareEntries,
+                                            onCompressZip = { ids, zipName, folderId ->
+                                                viewModel.fileTools.createZipInLibrary(ids, zipName, folderId)
+                                            },
+                                            onComputeSha256 = { entry -> viewModel.computeFileSha256(entry.id) },
+                                            onOpenStorageDashboard = {
+                                                viewModel.fileTools.refreshStorageOverview()
+                                                activeToolRoute = FileToolRoute.STORAGE_DASHBOARD
+                                            },
+                                            onOpenLargeFiles = { activeToolRoute = FileToolRoute.LARGE_FILES },
+                                            onOpenDuplicates = { activeToolRoute = FileToolRoute.DUPLICATES },
+                                            onOpenOldMedia = { activeToolRoute = FileToolRoute.OLD_MEDIA },
+                                            onOpenRecycleBin = { activeToolRoute = FileToolRoute.RECYCLE_BIN },
+                                            onOpenInstalledApps = { activeToolRoute = FileToolRoute.INSTALLED_APPS },
+                                            onOpenSafFolder = { uri, label ->
+                                                viewModel.fileTools.openSafFolder(uri, label)
+                                            },
+                                            onLinkExternalFolder = onLaunchLinkExternalFolder
                                         )
                                         LibraryTab.SETTINGS -> SettingsScreen(
                                             state = state,
@@ -336,6 +417,203 @@ fun LibraryShell(
                         }
                     }
                 }
+            }
+
+            // Linked SAF / SD / USB browser overlay
+            if (safBrowserState.treeUri != null && activeToolRoute == null && activeViewer == null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background)
+                        .safeDrawingPadding()
+                ) {
+                    SafBrowserScreen(
+                        state = safBrowserState,
+                        onNavigateInto = viewModel.fileTools::navigateSafInto,
+                        onNavigateBreadcrumb = viewModel.fileTools::navigateSafToBreadcrumb,
+                        onRefresh = viewModel.fileTools::refreshCurrentSafDirectory,
+                        onCreateSubfolder = viewModel.fileTools::createSafSubfolder,
+                        onRenameNode = viewModel.fileTools::renameSafNode,
+                        onDeleteNode = viewModel.fileTools::deleteSafNode,
+                        onImportToLibrary = { uri -> viewModel.importFiles(listOf(uri), ROOT_FOLDER_ID) },
+                        onClose = viewModel.fileTools::closeSafBrowser
+                    )
+                }
+            }
+
+            // Phase 2 File Tools & Storage Management Screens
+            activeToolRoute?.let { route ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background)
+                        .safeDrawingPadding()
+                ) {
+                    when (route) {
+                        FileToolRoute.STORAGE_DASHBOARD -> StorageDashboardScreen(
+                            overview = storageOverview,
+                            recycleBinCount = state.recycleBin.size,
+                            onRefresh = viewModel.fileTools::refreshStorageOverview,
+                            onOpenLargeFiles = { activeToolRoute = FileToolRoute.LARGE_FILES },
+                            onOpenDuplicates = { activeToolRoute = FileToolRoute.DUPLICATES },
+                            onOpenOldMedia = { activeToolRoute = FileToolRoute.OLD_MEDIA },
+                            onOpenRecycleBin = { activeToolRoute = FileToolRoute.RECYCLE_BIN },
+                            onOpenInstalledApps = { activeToolRoute = FileToolRoute.INSTALLED_APPS },
+                            onOpenCategory = { cat ->
+                                requestedCategoryFilter = cat
+                                currentTab = LibraryTab.FILES
+                                activeToolRoute = null
+                            },
+                            onBack = { activeToolRoute = null }
+                        )
+                        FileToolRoute.LARGE_FILES -> LargeFilesScreen(
+                            state = largeFilesState,
+                            libraryState = state,
+                            loadThumbnail = viewModel.fileTools::loadCandidateThumbnail,
+                            onScan = viewModel.fileTools::scanLargeFiles,
+                            onOpenCandidate = { entry ->
+                                activeToolRoute = null
+                                openEntryWithPermissions(entry)
+                            },
+                            onMoveSelected = { ids, targetId -> viewModel.moveItems(ids, targetId) },
+                            onDeleteSelected = { ids -> viewModel.deleteItems(ids) },
+                            onBack = { activeToolRoute = null }
+                        )
+                        FileToolRoute.DUPLICATES -> DuplicatesScreen(
+                            state = duplicatesState,
+                            libraryState = state,
+                            history = state.duplicateHistory,
+                            loadThumbnail = viewModel.fileTools::loadCandidateThumbnail,
+                            onStartScan = viewModel.fileTools::startDuplicateScan,
+                            onCancelScan = viewModel.fileTools::cancelDuplicateScan,
+                            onOpenCandidate = { entry ->
+                                activeToolRoute = null
+                                openEntryWithPermissions(entry)
+                            },
+                            onDeleteSelectedCopies = { ids -> viewModel.deleteItems(ids) },
+                            onBack = { activeToolRoute = null }
+                        )
+                        FileToolRoute.OLD_MEDIA -> OldMediaScreen(
+                            state = oldMediaState,
+                            libraryState = state,
+                            loadThumbnail = viewModel.fileTools::loadCandidateThumbnail,
+                            onScan = viewModel.fileTools::scanOldMedia,
+                            onOpenCandidate = { entry ->
+                                activeToolRoute = null
+                                openEntryWithPermissions(entry)
+                            },
+                            onMoveSelected = { ids, targetId -> viewModel.moveItems(ids, targetId) },
+                            onDeleteSelected = { ids -> viewModel.deleteItems(ids) },
+                            onBack = { activeToolRoute = null }
+                        )
+                        FileToolRoute.RECYCLE_BIN -> RecycleBinScreen(
+                            entries = state.recycleBin,
+                            onRestore = { ids -> viewModel.restoreFromRecycleBin(ids) },
+                            onDeletePermanently = { ids -> viewModel.deletePermanentlyFromRecycleBin(ids) },
+                            onEmptyBin = { viewModel.emptyRecycleBin() },
+                            onBack = { activeToolRoute = null }
+                        )
+                        FileToolRoute.INSTALLED_APPS -> InstalledAppsScreen(
+                            state = installedAppsState,
+                            installedAppsRepo = viewModel.installedAppsRepo,
+                            onRefresh = viewModel.fileTools::loadInstalledApps,
+                            onToast = viewModel::showToast,
+                            onBack = { activeToolRoute = null }
+                        )
+                    }
+                }
+            }
+
+            // Document, Image, Text, Archive, and APK Viewers
+            when (val viewer = activeViewer) {
+                is ActiveFileViewer.Pdf -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background)
+                            .safeDrawingPadding()
+                    ) {
+                        PdfViewerScreen(
+                            entry = viewer.entry,
+                            uri = viewer.uri,
+                            onSaveReadingState = { page, bookmarks ->
+                                viewModel.savePdfState(viewer.entry.id, page, bookmarks)
+                            },
+                            onClose = viewModel.fileTools::closeViewer
+                        )
+                    }
+                }
+                is ActiveFileViewer.Text -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background)
+                            .safeDrawingPadding()
+                    ) {
+                        TextViewerScreen(
+                            entry = viewer.entry,
+                            uri = viewer.uri,
+                            isRtf = viewer.isRtf,
+                            onToast = viewModel::showToast,
+                            onClose = viewModel.fileTools::closeViewer
+                        )
+                    }
+                }
+                is ActiveFileViewer.Image -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background)
+                            .safeDrawingPadding()
+                    ) {
+                        ImageViewerScreen(
+                            entry = viewer.entry,
+                            uri = viewer.uri,
+                            onClose = viewModel.fileTools::closeViewer
+                        )
+                    }
+                }
+                is ActiveFileViewer.Archive -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background)
+                            .safeDrawingPadding()
+                    ) {
+                        ArchiveManagerScreen(
+                            title = viewer.title,
+                            archiveUri = viewer.uri,
+                            state = archiveState,
+                            libraryState = state,
+                            onPreviewEntry = { entryPath ->
+                                viewModel.fileTools.previewZipEntry(viewer.uri, entryPath)
+                            },
+                            onDismissPreview = viewModel.fileTools::dismissZipPreview,
+                            onExtractToFolder = { targetFolderId, strategy ->
+                                viewModel.fileTools.extractArchiveToLibrary(viewer.uri, targetFolderId, strategy)
+                            },
+                            onCancelOperation = viewModel.fileTools::cancelArchiveJob,
+                            onClose = viewModel.fileTools::closeViewer
+                        )
+                    }
+                }
+                is ActiveFileViewer.Apk -> {
+                    ApkInspectorDialog(
+                        entry = viewer.entry,
+                        info = viewer.info,
+                        onOpenExternal = { openExternal(viewer.entry) },
+                        onDismiss = viewModel.fileTools::closeViewer
+                    )
+                }
+                is ActiveFileViewer.ExternalFallback -> {
+                    ExternalViewerFallbackDialog(
+                        entry = viewer.entry,
+                        canOpenExternal = viewModel.fileTools.buildExternalOpenIntent(viewer.entry) != null,
+                        onOpenExternal = { openExternal(viewer.entry) },
+                        onDismiss = viewModel.fileTools::closeViewer
+                    )
+                }
+                null -> {}
             }
         }
 
@@ -373,87 +651,13 @@ fun LibraryShell(
             )
         }
 
-        when (val viewer = activeViewer) {
-            is ActiveFileViewer.Pdf -> {
-                PdfViewerScreen(
-                    entry = viewer.entry,
-                    uri = viewer.uri,
-                    onSaveReadingState = { pg, bms -> viewModel.savePdfReadingState(viewer.entry.id, pg, bms) },
-                    onClose = { viewModel.fileTools.closeViewer() }
-                )
-            }
-            is ActiveFileViewer.Text -> {
-                TextViewerScreen(
-                    entry = viewer.entry,
-                    uri = viewer.uri,
-                    isRtf = viewer.isRtf,
-                    onToast = { viewModel.showToast(it) },
-                    onClose = { viewModel.fileTools.closeViewer() }
-                )
-            }
-            is ActiveFileViewer.Image -> {
-                ImageViewerScreen(
-                    entry = viewer.entry,
-                    uri = viewer.uri,
-                    onClose = { viewModel.fileTools.closeViewer() }
-                )
-            }
-            is ActiveFileViewer.Archive -> {
-                ArchiveManagerScreen(
-                    title = viewer.title,
-                    archiveUri = viewer.uri,
-                    state = archiveState,
-                    libraryState = state,
-                    onPreviewEntry = { entryPath -> viewModel.fileTools.previewZipEntry(viewer.uri, entryPath) },
-                    onDismissPreview = { viewModel.fileTools.dismissZipPreview() },
-                    onExtractToFolder = { destId, strategy ->
-                        viewModel.fileTools.extractArchiveToLibrary(viewer.uri, destId, strategy)
-                    },
-                    onCancelOperation = { viewModel.fileTools.cancelArchiveJob() },
-                    onClose = { viewModel.fileTools.closeViewer() }
-                )
-            }
-            is ActiveFileViewer.Apk -> {
-                ApkInspectorDialog(
-                    entry = viewer.entry,
-                    info = viewer.info,
-                    onOpenExternal = {
-                        val intent = viewModel.fileTools.buildExternalOpenIntent(viewer.entry)
-                        if (intent != null) {
-                            try {
-                                context.startActivity(intent)
-                            } catch (_: Exception) {
-                                viewModel.showToast("Could not open APK externally.")
-                            }
-                        } else {
-                            viewModel.showToast("No compatible app found on this device.")
-                        }
-                        viewModel.fileTools.closeViewer()
-                    },
-                    onDismiss = { viewModel.fileTools.closeViewer() }
-                )
-            }
-            is ActiveFileViewer.ExternalFallback -> {
-                val externalIntent = remember(viewer.entry.id) {
-                    viewModel.fileTools.buildExternalOpenIntent(viewer.entry)
-                }
-                ExternalViewerFallbackDialog(
-                    entry = viewer.entry,
-                    canOpenExternal = externalIntent != null,
-                    onOpenExternal = {
-                        if (externalIntent != null) {
-                            try {
-                                context.startActivity(externalIntent)
-                            } catch (_: Exception) {
-                                viewModel.showToast("No compatible viewer app available.")
-                            }
-                        }
-                        viewModel.fileTools.closeViewer()
-                    },
-                    onDismiss = { viewModel.fileTools.closeViewer() }
-                )
-            }
-            null -> {}
+        if (hasFullscreenOverlay) {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .safeDrawingPadding()
+            )
         }
 
         importSheetTargetFolder?.let { targetFolder ->

@@ -55,7 +55,7 @@ class ThumbnailLoader(private val context: Context) {
         cache.remove(key)
     }
 
-    fun clearMemory() {
+    fun clear() {
         cache.evictAll()
     }
 
