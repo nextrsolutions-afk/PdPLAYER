@@ -7,25 +7,26 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,103 +35,112 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.model.DeviceScanState
-import com.example.model.StoragePermissionStatus
-import com.example.model.formatBytes
+import com.example.data.StoragePermissionStatus
+import com.example.model.DeviceScanProgress
 import com.example.ui.theme.JetBrainsMonoFamily
 
 @Composable
-fun StoragePermissionBannerCard(
+fun StoragePermissionCard(
     status: StoragePermissionStatus,
     onRequestPermission: () -> Unit,
+    onDismiss: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val isRevokedOrDenied = status.shouldShowRationale && !status.isGranted &&
-        (status.statusLabel.contains("revoked", ignoreCase = true) ||
-            status.statusLabel.contains("denied", ignoreCase = true))
+    if (status == StoragePermissionStatus.GRANTED) return
+    val isRevoked = status == StoragePermissionStatus.REVOKED
+    val accent = if (isRevoked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+    val container = if (isRevoked) {
+        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f)
+    } else {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+    }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
-            .background(
-                if (status.isGranted) MaterialTheme.colorScheme.surface
-                else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-            )
-            .border(
-                width = 1.dp,
-                color = if (isRevokedOrDenied) {
-                    MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
-                } else {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                },
-                shape = RoundedCornerShape(20.dp)
-            )
+            .background(container)
+            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
             .padding(16.dp)
-            .testTag("storage_permission_banner"),
+            .testTag("storage_permission_card"),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.Top
         ) {
             Box(
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(40.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                    .background(accent.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = if (status.isGranted) Icons.Filled.VerifiedUser else Icons.Filled.LockOpen,
+                    imageVector = if (isRevoked) Icons.Filled.WarningAmber else Icons.Filled.Security,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
+                    tint = accent
                 )
             }
             Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = status.statusLabel,
+                    text = if (isRevoked) {
+                        "All files access was revoked"
+                    } else {
+                        "Discover all accessible device files"
+                    },
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = if (status.requiresAllFilesSettings && !status.isGranted) {
-                        "Android All Files Access"
-                    } else if (!status.isGranted) {
-                        "Device storage access"
+                    text = if (isRevoked) {
+                        "Shared-storage discovery is paused because permission was turned off in Android Settings. Re-enable access to automatically list videos, music, PDFs, Office docs, archives, and APKs."
                     } else {
-                        "Shared storage discovery enabled"
+                        "Allow shared-storage access so PD PLAYER can automatically discover videos, music, photos, PDFs, Word, Excel, PowerPoint, text files, archives, and APKs without manual importing. Restricted OS and /Android/data folders stay protected."
                     },
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                    color = MaterialTheme.colorScheme.primary
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+            if (onDismiss != null) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .testTag("storage_permission_dismiss_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Dismiss prompt",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 
-        Text(
-            text = status.explanation,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-
-        if (!status.isGranted) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Button(
                 onClick = onRequestPermission,
                 shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 48.dp)
-                    .testTag("grant_storage_permission_button")
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = accent,
+                    contentColor = if (isRevoked) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary
+                ),
+                modifier = Modifier.testTag("storage_permission_grant_button")
             ) {
-                Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = if (status.requiresAllFilesSettings) {
-                        "Open storage permission settings"
-                    } else {
-                        "Allow storage access"
-                    }
-                )
+                Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(if (isRevoked) "Open settings to re-enable" else "Allow all files access")
+            }
+            if (onDismiss != null) {
+                TextButton(onClick = onDismiss) {
+                    Text("Not now")
+                }
             }
         }
     }
@@ -138,92 +148,62 @@ fun StoragePermissionBannerCard(
 
 @Composable
 fun DeviceScanProgressBanner(
-    scanState: DeviceScanState,
+    progress: DeviceScanProgress,
     onCancel: () -> Unit,
-    onRefresh: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    if (!progress.isScanning) return
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(MaterialTheme.colorScheme.surface)
             .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .padding(14.dp)
             .testTag("device_scan_progress_banner"),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        if (scanState.isScanning) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Scanning device storage…",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "${scanState.scannedFiles} files · ${scanState.scannedDirectories} folders" +
-                            if (scanState.currentDirectory.isNotBlank()) " · ${scanState.currentDirectory}" else "",
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Filled.FolderOpen,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (progress.isIncremental) "Updating device index…" else "Scanning shared storage…",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                val detail = buildString {
+                    append("${progress.discoveredFilesCount} files · ${progress.scannedDirectories} folders")
+                    if (progress.currentDirectory.isNotBlank()) {
+                        append(" · ${progress.currentDirectory}")
+                    }
                 }
-                OutlinedButton(
-                    onClick = onCancel,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                ) {
-                    Icon(Icons.Filled.Cancel, contentDescription = "Cancel scan", modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Cancel")
-                }
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-        } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (scanState.totalIndexedFiles > 0) {
-                            "Device index: ${scanState.totalIndexedFiles} files"
-                        } else {
-                            "Ready to scan accessible device files"
-                        },
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = if (scanState.totalIndexedFiles > 0) {
-                            "${formatBytes(scanState.totalIndexedBytes)} indexed across shared storage"
-                        } else {
-                            "Tap refresh to scan shared storage folders"
-                        },
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                IconButton(
-                    onClick = onRefresh,
-                    modifier = Modifier.testTag("device_scan_refresh_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Refresh,
-                        contentDescription = "Rescan device storage",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
+            TextButton(onClick = onCancel) {
+                Text("Cancel")
             }
         }
+        LinearProgressIndicator(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(999.dp))
+        )
     }
 }

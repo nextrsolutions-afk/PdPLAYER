@@ -10,6 +10,7 @@ import com.example.model.ApkInspectionInfo
 import com.example.model.ArchiveConflictStrategy
 import com.example.model.ArchiveEntryItem
 import com.example.model.ArchiveProgress
+import com.example.model.DeviceDirectoryNode
 import com.example.model.DuplicateGroup
 import com.example.model.DuplicateScanProgress
 import com.example.model.FileCategory
@@ -18,7 +19,11 @@ import com.example.model.InstalledAppInfo
 import com.example.model.ROOT_FOLDER_ID
 import com.example.model.SafDocumentNode
 import com.example.model.ScannedFileCandidate
+import com.example.model.SortDirection
+import com.example.model.SortField
 import com.example.model.StorageOverview
+import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +54,21 @@ data class SafBrowserUiState(
     val nodes: List<SafDocumentNode> = emptyList(),
     val isLoading: Boolean = false,
     val error: String? = null
+)
+
+data class DeviceBrowserUiState(
+    val isOpen: Boolean = false,
+    val availableRoots: List<File> = emptyList(),
+    val rootDir: File? = null,
+    val currentDir: File? = null,
+    val breadcrumbs: List<File> = emptyList(),
+    val nodes: List<DeviceDirectoryNode> = emptyList(),
+    val isRestricted: Boolean = false,
+    val isLoading: Boolean = false,
+    val error: String? = null,
+    val sortField: SortField = SortField.NAME,
+    val sortDirection: SortDirection = SortDirection.ASC,
+    val visibleLimit: Int = 150
 )
 
 data class LargeFilesUiState(
@@ -111,11 +131,15 @@ class FileToolsDelegate(
     private val _safBrowser = MutableStateFlow(SafBrowserUiState())
     val safBrowser: StateFlow<SafBrowserUiState> = _safBrowser.asStateFlow()
 
+    private val _deviceBrowser = MutableStateFlow(DeviceBrowserUiState())
+    val deviceBrowser: StateFlow<DeviceBrowserUiState> = _deviceBrowser.asStateFlow()
+
     private val _activeViewer = MutableStateFlow<ActiveFileViewer?>(null)
     val activeViewer: StateFlow<ActiveFileViewer?> = _activeViewer.asStateFlow()
 
     private var duplicateJob: Job? = null
     private var archiveJob: Job? = null
+    private var deviceBrowserJob: Job? = null
 
     fun refreshStorageOverview() {
         scope.launch {
@@ -444,6 +468,254 @@ class FileToolsDelegate(
                 error = e.message ?: "Folder access error."
             )
         }
+    }
+
+    fun openDeviceBrowser(initialDir: File? = null) {
+        deviceBrowserJob?.cancel()
+        deviceBrowserJob = scope.launch {
+            val roots = withContext(Dispatchers.IO) { repository.deviceScanner.accessibleRoots() }
+            val chosenRoot = roots.firstOrNull()
+            val target = initialDir ?: chosenRoot
+            if (chosenRoot == null || target == null) {
+                _deviceBrowser.value = DeviceBrowserUiState(
+                    isOpen = true,
+                    availableRoots = roots,
+                    rootDir = null,
+                    currentDir = null,
+                    isLoading = false,
+                    error = "No readable shared storage folder is currently accessible."
+                )
+                return@launch
+            }
+            val crumbs = buildBreadcrumbs(chosenRoot, target)
+            _deviceBrowser.value = _deviceBrowser.value.copy(
+                isOpen = true,
+                availableRoots = roots,
+                rootDir = chosenRoot,
+                currentDir = target,
+                breadcrumbs = crumbs,
+                isLoading = true,
+                error = null,
+                visibleLimit = 150
+            )
+            loadDeviceDirectory(target)
+        }
+    }
+
+    fun switchDeviceRoot(root: File) {
+        deviceBrowserJob?.cancel()
+        deviceBrowserJob = scope.launch {
+            _deviceBrowser.value = _deviceBrowser.value.copy(
+                isOpen = true,
+                rootDir = root,
+                currentDir = root,
+                breadcrumbs = listOf(root),
+                isLoading = true,
+                error = null,
+                visibleLimit = 150
+            )
+            loadDeviceDirectory(root)
+        }
+    }
+
+    fun navigateDeviceInto(dirPath: String) {
+        val target = File(dirPath)
+        val root = _deviceBrowser.value.rootDir ?: target
+        val crumbs = buildBreadcrumbs(root, target)
+        _deviceBrowser.value = _deviceBrowser.value.copy(
+            currentDir = target,
+            breadcrumbs = crumbs,
+            isLoading = true,
+            error = null,
+            visibleLimit = 150
+        )
+        deviceBrowserJob?.cancel()
+        deviceBrowserJob = scope.launch { loadDeviceDirectory(target) }
+    }
+
+    fun navigateDeviceBreadcrumb(index: Int) {
+        val crumbs = _deviceBrowser.value.breadcrumbs
+        if (index !in crumbs.indices) return
+        val target = crumbs[index]
+        val trimmed = crumbs.take(index + 1)
+        _deviceBrowser.value = _deviceBrowser.value.copy(
+            currentDir = target,
+            breadcrumbs = trimmed,
+            isLoading = true,
+            error = null,
+            visibleLimit = 150
+        )
+        deviceBrowserJob?.cancel()
+        deviceBrowserJob = scope.launch { loadDeviceDirectory(target) }
+    }
+
+    fun navigateDeviceUp(): Boolean {
+        val crumbs = _deviceBrowser.value.breadcrumbs
+        if (crumbs.size > 1) {
+            navigateDeviceBreadcrumb(crumbs.lastIndex - 1)
+            return true
+        }
+        closeDeviceBrowser()
+        return false
+    }
+
+    fun refreshCurrentDeviceDirectory() {
+        val cur = _deviceBrowser.value.currentDir ?: return
+        _deviceBrowser.value = _deviceBrowser.value.copy(isLoading = true, error = null)
+        deviceBrowserJob?.cancel()
+        deviceBrowserJob = scope.launch { loadDeviceDirectory(cur) }
+    }
+
+    fun setDeviceBrowserSort(field: SortField, direction: SortDirection) {
+        _deviceBrowser.value = _deviceBrowser.value.copy(
+            sortField = field,
+            sortDirection = direction,
+            isLoading = true
+        )
+        val cur = _deviceBrowser.value.currentDir ?: return
+        deviceBrowserJob?.cancel()
+        deviceBrowserJob = scope.launch { loadDeviceDirectory(cur) }
+    }
+
+    fun loadMoreDeviceBrowserItems() {
+        _deviceBrowser.value = _deviceBrowser.value.copy(
+            visibleLimit = _deviceBrowser.value.visibleLimit + 150
+        )
+    }
+
+    fun closeDeviceBrowser() {
+        deviceBrowserJob?.cancel()
+        deviceBrowserJob = null
+        _deviceBrowser.value = DeviceBrowserUiState()
+    }
+
+    fun createDeviceFolder(name: String) {
+        val parent = _deviceBrowser.value.currentDir ?: return
+        scope.launch {
+            try {
+                repository.deviceScanner.createFolder(parent, name)
+                loadDeviceDirectory(parent)
+                showToast("Folder created.")
+            } catch (e: Exception) {
+                showToast(e.message ?: "Could not create folder.")
+            }
+        }
+    }
+
+    fun renameDeviceNode(path: String, newName: String) {
+        val cur = _deviceBrowser.value.currentDir ?: return
+        scope.launch {
+            try {
+                val renamed = repository.deviceScanner.renameFileOrDir(File(path), newName)
+                loadDeviceDirectory(cur)
+                repository.syncDiscoveredAfterDeviceMutation(renamedPair = path to renamed)
+                showToast("Renamed to ${renamed.name}")
+            } catch (e: Exception) {
+                showToast(e.message ?: "Rename failed.")
+            }
+        }
+    }
+
+    fun copyDevicePaths(paths: List<String>, destDirPath: String) {
+        val cur = _deviceBrowser.value.currentDir ?: return
+        scope.launch {
+            val res = repository.deviceScanner.copyFiles(paths.map(::File), File(destDirPath))
+            loadDeviceDirectory(cur)
+            if (res.succeededCount > 0) {
+                repository.scanDeviceStorage(forceRefresh = false)
+            }
+            val msg = buildString {
+                append("Copied ${res.succeededCount} ${if (res.succeededCount == 1) "item" else "items"}.")
+                if (res.errors.isNotEmpty()) append(" ${res.errors.first()}")
+            }
+            showToast(msg)
+        }
+    }
+
+    fun moveDevicePaths(paths: List<String>, destDirPath: String) {
+        val cur = _deviceBrowser.value.currentDir ?: return
+        scope.launch {
+            val res = repository.deviceScanner.moveFiles(paths.map(::File), File(destDirPath))
+            loadDeviceDirectory(cur)
+            val removed = paths.filterNot { File(it).exists() }.toSet()
+            if (res.succeededCount > 0 || removed.isNotEmpty()) {
+                repository.syncDiscoveredAfterDeviceMutation(removedPaths = removed)
+            }
+            val msg = buildString {
+                append("Moved ${res.succeededCount} ${if (res.succeededCount == 1) "item" else "items"}.")
+                if (res.errors.isNotEmpty()) append(" ${res.errors.first()}")
+            }
+            showToast(msg)
+        }
+    }
+
+    fun deleteDevicePaths(paths: List<String>) {
+        val cur = _deviceBrowser.value.currentDir ?: return
+        scope.launch {
+            val targets = paths.map(::File)
+            val res = repository.deviceScanner.deleteFiles(targets)
+            loadDeviceDirectory(cur)
+            val actuallyDeleted = paths.filterNot { File(it).exists() }.toSet()
+            if (actuallyDeleted.isNotEmpty()) {
+                repository.syncDiscoveredAfterDeviceMutation(removedPaths = actuallyDeleted)
+            }
+            val msg = buildString {
+                append("Deleted ${res.succeededCount} ${if (res.succeededCount == 1) "item" else "items"}.")
+                if (res.errors.isNotEmpty()) append(" ${res.errors.first()}")
+            }
+            showToast(msg)
+        }
+    }
+
+    suspend fun listSubdirectoriesForPicker(dir: File): List<File> = withContext(Dispatchers.IO) {
+        try {
+            val canonical = dir.canonicalPath
+            if (repository.storage.isSystemRestrictedPath(canonical) || !dir.canRead()) {
+                return@withContext emptyList()
+            }
+            dir.listFiles()
+                ?.filter { child ->
+                    child.isDirectory && child.canRead() && !repository.storage.isSystemRestrictedPath(child.canonicalPath)
+                }
+                ?.sortedBy { it.name.lowercase(Locale.ROOT) }
+                ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private suspend fun loadDeviceDirectory(dir: File) {
+        val cur = _deviceBrowser.value
+        val listing = repository.deviceScanner.listDirectory(
+            dir = dir,
+            sortField = cur.sortField,
+            sortDirection = cur.sortDirection,
+            userStates = repository.state.value.deviceFileStates
+        )
+        _deviceBrowser.value = _deviceBrowser.value.copy(
+            currentDir = listing.directory,
+            nodes = listing.nodes,
+            isRestricted = listing.isRestricted,
+            isLoading = false,
+            error = listing.errorMessage
+        )
+    }
+
+    private fun buildBreadcrumbs(root: File, target: File): List<File> {
+        val rootPath = try { root.canonicalPath } catch (_: Exception) { root.path }
+        val targetPath = try { target.canonicalPath } catch (_: Exception) { target.path }
+        if (!targetPath.startsWith(rootPath)) {
+            return listOf(target)
+        }
+        val list = mutableListOf(File(rootPath))
+        if (targetPath == rootPath) return list
+        val rel = targetPath.removePrefix(rootPath).trimStart(File.separatorChar)
+        var acc = File(rootPath)
+        rel.split(File.separatorChar).filter { it.isNotBlank() }.forEach { seg ->
+            acc = File(acc, seg)
+            list.add(acc)
+        }
+        return list
     }
 
     suspend fun loadThumbnail(entry: FileEntry): Bitmap? {

@@ -26,17 +26,13 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.LinkOff
-import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Monitor
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -55,6 +51,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import com.example.data.StoragePermissionStatus
+import com.example.model.formatDateTime
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.LibraryState
@@ -83,7 +84,7 @@ fun SettingsScreen(
     onLinkFolderClick: () -> Unit,
     modifier: Modifier = Modifier,
     onRequestStoragePermission: (() -> Unit)? = null,
-    onRescanDeviceStorage: (() -> Unit)? = null
+    onRefreshDeviceScan: (() -> Unit)? = null
 ) {
     val totalCount = state.items.size
     val privateBytes = state.totalStorageBytes
@@ -162,6 +163,106 @@ fun SettingsScreen(
                                     .weight(1f)
                                     .testTag("theme_light_button")
                             )
+                        }
+                    }
+                }
+
+                // Device storage & permissions
+                item {
+                    SectionTitle("Device storage & permissions")
+                    Spacer(modifier = Modifier.height(10.dp))
+                    SettingsCard {
+                        val granted = state.storagePermissionStatus == StoragePermissionStatus.GRANTED
+                        val revoked = state.storagePermissionStatus == StoragePermissionStatus.REVOKED
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (revoked) MaterialTheme.colorScheme.errorContainer
+                                        else MaterialTheme.colorScheme.primaryContainer
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Storage,
+                                    contentDescription = null,
+                                    tint = if (revoked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = when (state.storagePermissionStatus) {
+                                        StoragePermissionStatus.GRANTED -> "All files access granted"
+                                        StoragePermissionStatus.REVOKED -> "All files access revoked"
+                                        StoragePermissionStatus.DENIED -> "All files access not granted"
+                                    },
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (revoked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (granted) {
+                                        "${state.discoveredFiles.size} discovered files · ${formatBytes(state.totalDiscoveredBytes)}"
+                                    } else {
+                                        "Grant shared-storage access so PD PLAYER automatically finds videos, music, PDFs, Office documents, archives, and APKs."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        if (state.deviceScanProgress.lastCompletedAt != null) {
+                            val skipped = state.deviceScanProgress.skippedRestrictedCount
+                            Text(
+                                text = "Last scan: ${formatDateTime(state.deviceScanProgress.lastCompletedAt)} · " +
+                                    if (skipped > 0) "$skipped restricted system folder(s) skipped" else "Restricted OS paths skipped",
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (onRequestStoragePermission != null) {
+                                Button(
+                                    onClick = onRequestStoragePermission,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_storage_permission_button")
+                                ) {
+                                    Text(
+                                        text = when (state.storagePermissionStatus) {
+                                            StoragePermissionStatus.GRANTED -> "Manage permission"
+                                            StoragePermissionStatus.REVOKED -> "Re-enable access"
+                                            StoragePermissionStatus.DENIED -> "Allow all files"
+                                        },
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            if (onRefreshDeviceScan != null && granted) {
+                                OutlinedButton(
+                                    onClick = onRefreshDeviceScan,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_rescan_storage_button")
+                                ) {
+                                    Text(
+                                        text = if (state.deviceScanProgress.isScanning) "Scanning…" else "Rescan device",
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -419,92 +520,6 @@ fun SettingsScreen(
                                 onUpdatePreferences { it.copy(autoSyncLinkedFolders = checked) }
                             }
                         )
-                        SettingsSwitchRow(
-                            title = "Auto-refresh device storage",
-                            subtitle = "Monitor shared storage updates via MediaStore and incrementally rescan.",
-                            checked = prefs.autoWatchStorageChanges,
-                            testTag = "pref_auto_watch_storage_switch",
-                            onCheckedChange = { checked ->
-                                onUpdatePreferences { it.copy(autoWatchStorageChanges = checked) }
-                            }
-                        )
-                    }
-                }
-
-                // Full Device Storage Permission section
-                if (onRequestStoragePermission != null) {
-                    item {
-                        SectionTitle("Device storage access")
-                        Spacer(modifier = Modifier.height(10.dp))
-                        SettingsCard {
-                            val perm = state.permissionStatus
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(MaterialTheme.colorScheme.primaryContainer),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = if (perm.isGranted) Icons.Filled.VerifiedUser else Icons.Filled.LockOpen,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(
-                                        text = perm.statusLabel,
-                                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = perm.explanation,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    if (perm.isGranted) {
-                                        Text(
-                                            text = "${state.deviceStats.totalFiles} indexed device files · ${formatBytes(state.deviceStats.totalBytes)}",
-                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                if (!perm.isGranted) {
-                                    Button(
-                                        onClick = onRequestStoragePermission,
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.testTag("settings_storage_permission_button")
-                                    ) {
-                                        Text(
-                                            if (perm.requiresAllFilesSettings) "Open storage settings"
-                                            else "Grant permission"
-                                        )
-                                    }
-                                } else if (onRescanDeviceStorage != null) {
-                                    OutlinedButton(
-                                        onClick = onRescanDeviceStorage,
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.testTag("settings_rescan_device_button")
-                                    ) {
-                                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Rescan device storage")
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
 

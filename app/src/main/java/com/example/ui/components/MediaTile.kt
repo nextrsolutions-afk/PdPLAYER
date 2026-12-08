@@ -252,13 +252,21 @@ fun MediaTile(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                     ) {
                         MediaTileAction.entries.forEach { action ->
-                            if (action == MediaTileAction.DUPLICATE && item.isLinkedExternal) {
+                            if (action == MediaTileAction.DUPLICATE && (item.isLinkedExternal || item.isDeviceFile)) {
                                 return@forEach
+                            }
+                            if (action == MediaTileAction.MOVE && item.isDeviceFile) {
+                                return@forEach
+                            }
+                            val label = when {
+                                action == MediaTileAction.DELETE && item.isLinkedExternal -> "Unlink / Remove"
+                                action == MediaTileAction.DELETE && item.isDeviceFile -> "Delete permanently"
+                                else -> action.label
                             }
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = action.label,
+                                        text = label,
                                         color = if (action == MediaTileAction.DELETE) {
                                             MaterialTheme.colorScheme.error
                                         } else {
@@ -470,5 +478,7 @@ fun buildMediaMetaSummary(item: MediaItem): String = buildString {
     }
     if (item.isLinkedExternal) {
         append(" · External")
+    } else if (item.isDeviceFile) {
+        append(" · Device")
     }
 }

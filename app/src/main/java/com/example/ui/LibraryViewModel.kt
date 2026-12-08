@@ -2,9 +2,13 @@ package com.example.ui
 
 import android.app.Application
 import android.content.ComponentName
+import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -19,18 +23,16 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import com.example.data.DeviceFileIndex
+import com.example.data.DevicePermissionHelper
 import com.example.data.DocumentHelper
 import com.example.data.InstalledAppsRepository
 import com.example.data.LibraryRepository
 import com.example.data.LibraryState
 import com.example.data.PlaybackGestures
-import com.example.data.StoragePermissionHelper
+import com.example.data.StoragePermissionStatus
 import com.example.data.SubtitleCue
 import com.example.data.SubtitleParser
 import com.example.model.AspectRatioMode
-import com.example.model.DeviceCollectionFilter
-import com.example.model.DeviceDirectoryNode
 import com.example.model.FileEntry
 import com.example.model.FileTypeRegistry
 import com.example.model.ImportSummary
@@ -38,16 +40,12 @@ import com.example.model.MediaItem
 import com.example.model.MediaKind
 import com.example.model.ROOT_FOLDER_ID
 import com.example.model.RepeatMode
-import com.example.model.ScannedFileCandidate
-import com.example.model.SortDirection
-import com.example.model.SortField
 import com.example.model.ThemeMode
 import com.example.model.UserPreferences
 import com.example.model.ViewerCapability
 import com.example.player.PlaybackErrorMapper
 import com.example.player.PlaybackService
 import com.google.common.util.concurrent.ListenableFuture
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -93,33 +91,6 @@ data class PlayerUiState(
         get() = queue.getOrNull(currentIndex)
 }
 
-data class DeviceFilesUiState(
-    val items: List<FileEntry> = emptyList(),
-    val totalCount: Int = 0,
-    val hasMore: Boolean = false,
-    val isLoading: Boolean = false,
-    val collection: DeviceCollectionFilter = DeviceCollectionFilter.ALL,
-    val query: String = "",
-    val sortField: SortField = SortField.DATE_MODIFIED,
-    val sortDirection: SortDirection = SortDirection.DESC,
-    val favoritesOnly: Boolean = false,
-    val openedRecentOnly: Boolean = false
-)
-
-data class DeviceBrowserUiState(
-    val currentPath: String = "",
-    val roots: List<String> = emptyList(),
-    val breadcrumbs: List<String> = emptyList(),
-    val directories: List<DeviceDirectoryNode> = emptyList(),
-    val files: List<FileEntry> = emptyList(),
-    val isLoading: Boolean = false,
-    val isProtectedBlocked: Boolean = false,
-    val protectedReason: String? = null,
-    val showHidden: Boolean = false,
-    val sortField: SortField = SortField.NAME,
-    val sortDirection: SortDirection = SortDirection.ASC
-)
-
 class LibraryViewModel internal constructor(
     application: Application,
     autoConnectMediaController: Boolean
@@ -130,15 +101,10 @@ class LibraryViewModel internal constructor(
     private val repository = LibraryRepository(application)
     val libraryState: StateFlow<LibraryState> = repository.state
     val installedAppsRepo: InstalledAppsRepository = repository.installedAppsRepo
+    val permissionHelper: DevicePermissionHelper = repository.permissionHelper
 
     private val _playerState = MutableStateFlow(PlayerUiState())
     val playerState: StateFlow<PlayerUiState> = _playerState.asStateFlow()
-
-    private val _deviceFilesState = MutableStateFlow(DeviceFilesUiState())
-    val deviceFilesState: StateFlow<DeviceFilesUiState> = _deviceFilesState.asStateFlow()
-
-    private val _deviceBrowserState = MutableStateFlow(DeviceBrowserUiState())
-    val deviceBrowserState: StateFlow<DeviceBrowserUiState> = _deviceBrowserState.asStateFlow()
 
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
@@ -153,16 +119,20 @@ class LibraryViewModel internal constructor(
         showToast = { msg -> showToast(msg) }
     )
 
+    private val allowServiceConnection: Boolean = autoConnectMediaController
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private val _controllerFlow = MutableStateFlow<MediaController?>(null)
     val controllerFlow: StateFlow<MediaController?> = _controllerFlow.asStateFlow()
 
     private var tickerJob: Job? = null
     private var activeImportJob: Job? = null
-    private var activeDeviceScanJob: Job? = null
-    private var hasAutoScannedThisSession = false
+    private var deviceScanJob: Job? = null
+    private var observerDebounceJob: Job? = null
+    private var mediaObserver: ContentObserver? = null
+    private var lastScanCompletedAtMs: Long = 0L
     private var lastPersistedPositionTick = 0L
     private var pendingResumeSeekMs: Long? = null
+    private var pendingPlayRequest: Pair<List<MediaItem>, Int>? = null
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -266,19 +236,90 @@ class LibraryViewModel internal constructor(
     init {
         viewModelScope.launch {
             repository.initialize()
-            val prefs = repository.state.value.preferences
+            val current = repository.state.value
+            val prefs = current.preferences
             _playerState.value = _playerState.value.copy(speed = prefs.defaultSpeed)
-            if (prefs.autoSyncLinkedFolders && repository.state.value.linkedFolders.isNotEmpty()) {
+            if (prefs.autoSyncLinkedFolders && current.linkedFolders.isNotEmpty()) {
                 repository.syncLinkedFolders()
             }
-            refreshStoragePermissionStatus(wasExplicitRequest = false)
+            if (current.storagePermissionStatus == StoragePermissionStatus.GRANTED) {
+                refreshDeviceStorage(forceRefresh = false)
+            }
         }
-        if (autoConnectMediaController) {
-            connectMediaController()
+        registerMediaStoreObserver()
+    }
+
+    private fun registerMediaStoreObserver() {
+        try {
+            val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                override fun onChange(selfChange: Boolean) {
+                    if (libraryState.value.storagePermissionStatus != StoragePermissionStatus.GRANTED) return
+                    observerDebounceJob?.cancel()
+                    observerDebounceJob = viewModelScope.launch {
+                        delay(1_100L)
+                        if (libraryState.value.storagePermissionStatus == StoragePermissionStatus.GRANTED) {
+                            refreshDeviceStorage(forceRefresh = false)
+                        }
+                    }
+                }
+            }
+            getApplication<Application>().contentResolver.registerContentObserver(
+                MediaStore.Files.getContentUri("external"),
+                true,
+                observer
+            )
+            mediaObserver = observer
+        } catch (_: Exception) {
         }
     }
 
+    fun onAppResumed() {
+        viewModelScope.launch {
+            val previous = libraryState.value.storagePermissionStatus
+            val current = repository.refreshStoragePermissionStatus()
+            if (current == StoragePermissionStatus.GRANTED) {
+                val stale = (System.currentTimeMillis() - lastScanCompletedAtMs) > 15_000L
+                if (previous != StoragePermissionStatus.GRANTED || stale) {
+                    refreshDeviceStorage(forceRefresh = false)
+                }
+                if (fileTools.deviceBrowser.value.isOpen) {
+                    fileTools.refreshCurrentDeviceDirectory()
+                }
+            } else if (previous == StoragePermissionStatus.GRANTED) {
+                deviceScanJob?.cancel()
+                if (fileTools.deviceBrowser.value.isOpen) {
+                    fileTools.refreshCurrentDeviceDirectory()
+                }
+            }
+        }
+    }
+
+    fun refreshDeviceStorage(forceRefresh: Boolean = false) {
+        if (deviceScanJob?.isActive == true && !forceRefresh) return
+        deviceScanJob?.cancel()
+        deviceScanJob = viewModelScope.launch {
+            val output = repository.scanDeviceStorage(forceRefresh = forceRefresh)
+            if (output != null) {
+                lastScanCompletedAtMs = output.completedAt
+                if (fileTools.storageOverview.value != null) {
+                    fileTools.refreshStorageOverview()
+                }
+            }
+        }
+    }
+
+    fun cancelDeviceScan() {
+        deviceScanJob?.cancel()
+        deviceScanJob = null
+    }
+
+    fun dismissStoragePromptBanner() {
+        repository.dismissStoragePromptBanner()
+    }
+
     private fun connectMediaController() {
+        if (!allowServiceConnection) return
+        if (_controllerFlow.value != null || controllerFuture != null) return
         val context = getApplication<Application>()
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
         val future = MediaController.Builder(context, token).buildAsync()
@@ -288,8 +329,21 @@ class LibraryViewModel internal constructor(
                 val controller = future.get()
                 controller.addListener(playerListener)
                 _controllerFlow.value = controller
+                val pending = pendingPlayRequest
+                pendingPlayRequest = null
+                if (pending != null && _playerState.value.isOpen) {
+                    startPlaybackWithController(controller, pending.first, pending.second)
+                }
             } catch (_: Exception) {
-                // Service binding retry on playback open if needed
+                controllerFuture = null
+                val hadPending = pendingPlayRequest != null
+                pendingPlayRequest = null
+                if (hadPending || _playerState.value.isOpen) {
+                    _playerState.value = _playerState.value.copy(
+                        isLoading = false,
+                        errorMessage = "Playback service unavailable."
+                    )
+                }
             }
         }, ContextCompat.getMainExecutor(context))
     }
@@ -318,10 +372,7 @@ class LibraryViewModel internal constructor(
     }
 
     fun updatePreferences(transform: (UserPreferences) -> UserPreferences) {
-        viewModelScope.launch {
-            repository.updatePreferences(transform)
-            syncStorageWatcher()
-        }
+        viewModelScope.launch { repository.updatePreferences(transform) }
     }
 
     fun clearCache() {
@@ -338,337 +389,8 @@ class LibraryViewModel internal constructor(
     fun clearPlaybackHistory() {
         viewModelScope.launch {
             repository.clearPlaybackHistory()
-            loadDeviceFilesPage(reset = true)
             _toastMessage.value = "Playback history and saved resume positions cleared."
         }
-    }
-
-    fun refreshStoragePermissionStatus(wasExplicitRequest: Boolean = false) {
-        viewModelScope.launch {
-            val previouslyGranted = repository.state.value.permissionStatus.isGranted
-            val status = repository.refreshStoragePermissionStatus(wasExplicitRequest)
-            if (status.isGranted) {
-                syncStorageWatcher()
-                if (!previouslyGranted || (!hasAutoScannedThisSession && repository.state.value.deviceStats.totalFiles == 0)) {
-                    hasAutoScannedThisSession = true
-                    startDeviceScan(incremental = true)
-                } else {
-                    loadDeviceFilesPage(reset = true)
-                    fileTools.refreshStorageOverview()
-                    if (_deviceBrowserState.value.currentPath.isNotBlank()) {
-                        refreshCurrentDeviceDirectory()
-                    }
-                }
-            } else {
-                repository.deviceScanner.stopWatching()
-                _deviceFilesState.value = DeviceFilesUiState()
-                if (_deviceBrowserState.value.currentPath.isNotBlank()) {
-                    _deviceBrowserState.value = DeviceBrowserUiState(
-                        isProtectedBlocked = true,
-                        protectedReason = status.explanation
-                    )
-                }
-                fileTools.refreshStorageOverview()
-            }
-        }
-    }
-
-    private fun syncStorageWatcher() {
-        val state = repository.state.value
-        if (state.permissionStatus.isGranted && state.preferences.autoWatchStorageChanges) {
-            repository.deviceScanner.startWatching {
-                if (activeDeviceScanJob?.isActive != true) {
-                    startDeviceScan(incremental = true)
-                }
-            }
-        } else {
-            repository.deviceScanner.stopWatching()
-        }
-    }
-
-    fun startDeviceScan(incremental: Boolean = true) {
-        if (!repository.state.value.permissionStatus.isGranted &&
-            !StoragePermissionHelper.hasFullStoragePermission(getApplication())
-        ) {
-            refreshStoragePermissionStatus()
-            return
-        }
-        activeDeviceScanJob?.cancel()
-        activeDeviceScanJob = viewModelScope.launch {
-            try {
-                repository.scanDeviceStorage(incremental = incremental)
-                loadDeviceFilesPage(reset = true)
-                fileTools.refreshStorageOverview()
-                if (_deviceBrowserState.value.currentPath.isNotBlank()) {
-                    refreshCurrentDeviceDirectory()
-                }
-            } catch (_: CancellationException) {
-                loadDeviceFilesPage(reset = true)
-            } catch (e: Exception) {
-                showToast("Storage scan failed: ${e.message ?: "Error"}")
-            }
-        }
-    }
-
-    fun cancelDeviceScan() {
-        activeDeviceScanJob?.cancel()
-        activeDeviceScanJob = null
-    }
-
-    fun updateDeviceFileQuery(
-        collection: DeviceCollectionFilter = _deviceFilesState.value.collection,
-        query: String = _deviceFilesState.value.query,
-        sortField: SortField = _deviceFilesState.value.sortField,
-        sortDirection: SortDirection = _deviceFilesState.value.sortDirection,
-        favoritesOnly: Boolean = _deviceFilesState.value.favoritesOnly,
-        openedRecentOnly: Boolean = _deviceFilesState.value.openedRecentOnly
-    ) {
-        _deviceFilesState.value = _deviceFilesState.value.copy(
-            collection = collection,
-            query = query,
-            sortField = sortField,
-            sortDirection = sortDirection,
-            favoritesOnly = favoritesOnly,
-            openedRecentOnly = openedRecentOnly
-        )
-        loadDeviceFilesPage(reset = true)
-    }
-
-    fun loadNextDeviceFilesPage() {
-        val cur = _deviceFilesState.value
-        if (cur.isLoading || !cur.hasMore) return
-        loadDeviceFilesPage(reset = false)
-    }
-
-    private fun loadDeviceFilesPage(reset: Boolean) {
-        viewModelScope.launch {
-            val cur = _deviceFilesState.value
-            val offset = if (reset) 0 else cur.items.size
-            _deviceFilesState.value = cur.copy(isLoading = true)
-            try {
-                val (page, total) = repository.queryDeviceFilesPage(
-                    collection = cur.collection,
-                    query = cur.query,
-                    sortField = cur.sortField,
-                    sortDirection = cur.sortDirection,
-                    favoritesOnly = cur.favoritesOnly,
-                    openedRecentOnly = cur.openedRecentOnly,
-                    limit = DeviceFileIndex.DEFAULT_PAGE_SIZE,
-                    offset = offset
-                )
-                val merged = if (reset) page else (cur.items + page).distinctBy { it.id }
-                _deviceFilesState.value = _deviceFilesState.value.copy(
-                    items = merged,
-                    totalCount = total,
-                    hasMore = merged.size < total && page.isNotEmpty(),
-                    isLoading = false
-                )
-            } catch (_: Exception) {
-                _deviceFilesState.value = _deviceFilesState.value.copy(isLoading = false)
-            }
-        }
-    }
-
-    fun openDeviceDirectory(path: String? = null) {
-        viewModelScope.launch {
-            val prev = _deviceBrowserState.value
-            _deviceBrowserState.value = prev.copy(isLoading = true)
-            val roots = withContext(Dispatchers.IO) {
-                repository.deviceScanner.availableRoots().map { it.absolutePath }
-            }
-            val listing = repository.browseDeviceDirectory(path, showHidden = prev.showHidden)
-            val sortedDirs = sortDirectoryNodes(listing.directories, prev.sortField, prev.sortDirection)
-            val sortedFiles = sortFileEntries(listing.files, prev.sortField, prev.sortDirection)
-            val breadcrumbs = buildDeviceBreadcrumbs(listing.currentPath, roots)
-            _deviceBrowserState.value = prev.copy(
-                currentPath = listing.currentPath,
-                roots = roots,
-                breadcrumbs = breadcrumbs,
-                directories = sortedDirs,
-                files = sortedFiles,
-                isLoading = false,
-                isProtectedBlocked = listing.isProtectedBlocked,
-                protectedReason = listing.protectedReason
-            )
-        }
-    }
-
-    fun navigateDeviceUp(): Boolean {
-        val cur = _deviceBrowserState.value
-        if (cur.currentPath.isBlank()) return false
-        val isRoot = cur.roots.any { it == cur.currentPath }
-        if (isRoot) return false
-        val parent = java.io.File(cur.currentPath).parentFile?.absolutePath ?: return false
-        val withinRoots = cur.roots.any { root ->
-            parent == root || parent.startsWith("$root/") || cur.currentPath.startsWith("$root/")
-        }
-        if (!withinRoots) return false
-        openDeviceDirectory(parent)
-        return true
-    }
-
-    fun refreshCurrentDeviceDirectory() {
-        val curPath = _deviceBrowserState.value.currentPath.takeIf { it.isNotBlank() }
-        openDeviceDirectory(curPath)
-    }
-
-    fun toggleShowHiddenDeviceFiles() {
-        _deviceBrowserState.value = _deviceBrowserState.value.copy(
-            showHidden = !_deviceBrowserState.value.showHidden
-        )
-        refreshCurrentDeviceDirectory()
-    }
-
-    fun updateDeviceBrowserSort(field: SortField, direction: SortDirection) {
-        val cur = _deviceBrowserState.value
-        _deviceBrowserState.value = cur.copy(
-            sortField = field,
-            sortDirection = direction,
-            directories = sortDirectoryNodes(cur.directories, field, direction),
-            files = sortFileEntries(cur.files, field, direction)
-        )
-    }
-
-    suspend fun listPickerSubdirectories(path: String): List<DeviceDirectoryNode> {
-        return repository.browseDeviceDirectory(path, showHidden = false).directories.filter { !it.isProtected && it.isReadable }
-    }
-
-    fun createDeviceFolder(name: String) {
-        val parent = _deviceBrowserState.value.currentPath.takeIf { it.isNotBlank() } ?: return
-        runLibraryAction {
-            val created = repository.createDeviceFolder(parent, name)
-            refreshCurrentDeviceDirectory()
-            showToast("Created folder ${created.name}")
-        }
-    }
-
-    fun createDeviceTextFile(fileName: String, content: String) {
-        val parent = _deviceBrowserState.value.currentPath.takeIf { it.isNotBlank() } ?: return
-        runLibraryAction {
-            val created = repository.createDeviceTextFile(parent, fileName, content)
-            loadDeviceFilesPage(reset = true)
-            fileTools.refreshStorageOverview()
-            refreshCurrentDeviceDirectory()
-            showToast("Created ${created.name}")
-        }
-    }
-
-    fun renameDeviceEntry(entry: FileEntry, newName: String) {
-        runLibraryAction {
-            val renamed = repository.renameDeviceEntry(entry, newName)
-            loadDeviceFilesPage(reset = true)
-            fileTools.refreshStorageOverview()
-            if (_deviceBrowserState.value.currentPath.isNotBlank()) {
-                refreshCurrentDeviceDirectory()
-            }
-            showToast("Renamed to ${renamed.name}")
-        }
-    }
-
-    fun renameDeviceDirectory(dir: DeviceDirectoryNode, newName: String) {
-        runLibraryAction {
-            val renamed = repository.renameDeviceDirectory(dir.path, newName)
-            loadDeviceFilesPage(reset = true)
-            fileTools.refreshStorageOverview()
-            refreshCurrentDeviceDirectory()
-            showToast("Renamed to ${renamed.name}")
-        }
-    }
-
-    fun copyDeviceEntries(entries: List<FileEntry>, targetDirPath: String) {
-        runLibraryAction {
-            val count = repository.copyDeviceEntries(entries, targetDirPath)
-            loadDeviceFilesPage(reset = true)
-            fileTools.refreshStorageOverview()
-            if (_deviceBrowserState.value.currentPath.isNotBlank()) {
-                refreshCurrentDeviceDirectory()
-            }
-            showToast("Copied $count ${if (count == 1) "file" else "files"}.")
-        }
-    }
-
-    fun moveDeviceEntries(entries: List<FileEntry>, targetDirPath: String) {
-        runLibraryAction {
-            val count = repository.moveDeviceEntries(entries, targetDirPath)
-            loadDeviceFilesPage(reset = true)
-            fileTools.refreshStorageOverview()
-            if (_deviceBrowserState.value.currentPath.isNotBlank()) {
-                refreshCurrentDeviceDirectory()
-            }
-            showToast("Moved $count ${if (count == 1) "file" else "files"}.")
-        }
-    }
-
-    fun deleteDeviceEntries(entries: List<FileEntry>) {
-        runLibraryAction {
-            val count = repository.deleteDeviceEntries(entries)
-            fileTools.removeDeletedIdsFromScanResults(entries.map { it.id }.toSet())
-            loadDeviceFilesPage(reset = true)
-            fileTools.refreshStorageOverview()
-            if (_deviceBrowserState.value.currentPath.isNotBlank()) {
-                refreshCurrentDeviceDirectory()
-            }
-            showToast("Deleted $count ${if (count == 1) "file" else "files"}.")
-        }
-    }
-
-    fun deleteDeviceDirectory(dir: DeviceDirectoryNode) {
-        runLibraryAction {
-            val ok = repository.deleteDeviceDirectory(dir.path)
-            loadDeviceFilesPage(reset = true)
-            fileTools.refreshStorageOverview()
-            refreshCurrentDeviceDirectory()
-            if (ok) showToast("Deleted ${dir.name}")
-        }
-    }
-
-    private fun buildDeviceBreadcrumbs(currentPath: String, roots: List<String>): List<String> {
-        if (currentPath.isBlank()) return emptyList()
-        val matchingRoot = roots.filter { currentPath == it || currentPath.startsWith("$it/") }
-            .maxByOrNull { it.length } ?: return listOf(currentPath)
-        val crumbs = mutableListOf(matchingRoot)
-        if (currentPath.length > matchingRoot.length) {
-            val tail = currentPath.removePrefix(matchingRoot).trimStart('/')
-            var accum = matchingRoot
-            for (part in tail.split('/').filter { it.isNotBlank() }) {
-                accum = "$accum/$part"
-                crumbs.add(accum)
-            }
-        }
-        return crumbs
-    }
-
-    private fun sortDirectoryNodes(
-        dirs: List<DeviceDirectoryNode>,
-        field: SortField,
-        direction: SortDirection
-    ): List<DeviceDirectoryNode> {
-        val sorted = when (field) {
-            SortField.NAME, SortField.TYPE -> dirs.sortedBy { it.name.lowercase(Locale.ROOT) }
-            SortField.DATE_MODIFIED -> dirs.sortedBy { it.modifiedAt }
-            SortField.SIZE -> dirs.sortedBy { it.childFileCount + it.childDirCount }
-        }
-        return if (direction == SortDirection.DESC && field != SortField.NAME && field != SortField.TYPE) {
-            sorted.reversed()
-        } else if (direction == SortDirection.DESC && (field == SortField.NAME || field == SortField.TYPE)) {
-            sorted.reversed()
-        } else {
-            sorted
-        }
-    }
-
-    private fun sortFileEntries(
-        files: List<FileEntry>,
-        field: SortField,
-        direction: SortDirection
-    ): List<FileEntry> {
-        val sorted = when (field) {
-            SortField.NAME -> files.sortedBy { it.name.lowercase(Locale.ROOT) }
-            SortField.DATE_MODIFIED -> files.sortedBy { it.modifiedAt }
-            SortField.SIZE -> files.sortedBy { it.sizeBytes }
-            SortField.TYPE -> files.sortedBy { FileTypeRegistry.extensionOf(it.name) }
-        }
-        return if (direction == SortDirection.DESC) sorted.reversed() else sorted
     }
 
     fun cancelImport() {
@@ -768,15 +490,7 @@ class LibraryViewModel internal constructor(
     }
 
     fun toggleFavorite(id: String) {
-        viewModelScope.launch {
-            repository.toggleFavorite(id)
-            if (id.startsWith("dev_")) {
-                loadDeviceFilesPage(reset = true)
-                if (_deviceBrowserState.value.currentPath.isNotBlank()) {
-                    refreshCurrentDeviceDirectory()
-                }
-            }
-        }
+        viewModelScope.launch { repository.toggleFavorite(id) }
     }
 
     fun createFolder(name: String, parentId: String) {
@@ -792,16 +506,7 @@ class LibraryViewModel internal constructor(
     }
 
     fun renameItem(id: String, name: String) {
-        runLibraryAction {
-            repository.renameItem(id, name)
-            if (id.startsWith("dev_")) {
-                loadDeviceFilesPage(reset = true)
-                fileTools.refreshStorageOverview()
-                if (_deviceBrowserState.value.currentPath.isNotBlank()) {
-                    refreshCurrentDeviceDirectory()
-                }
-            }
-        }
+        runLibraryAction { repository.renameItem(id, name) }
     }
 
     fun duplicateItem(id: String) {
@@ -830,13 +535,6 @@ class LibraryViewModel internal constructor(
         runLibraryAction {
             repository.deleteItems(ids)
             fileTools.removeDeletedIdsFromScanResults(ids)
-            if (ids.any { it.startsWith("dev_") }) {
-                loadDeviceFilesPage(reset = true)
-                fileTools.refreshStorageOverview()
-                if (_deviceBrowserState.value.currentPath.isNotBlank()) {
-                    refreshCurrentDeviceDirectory()
-                }
-            }
         }
     }
 
@@ -849,7 +547,7 @@ class LibraryViewModel internal constructor(
 
     fun deletePermanentlyFromRecycleBin(recycleIds: Set<String>) {
         runLibraryAction {
-            repository.deleteFromRecycleBinPermanently(recycleIds)
+            repository.deletePermanentlyFromRecycleBin(recycleIds)
             _toastMessage.value = "Permanently deleted."
         }
     }
@@ -863,7 +561,7 @@ class LibraryViewModel internal constructor(
 
     fun savePdfState(fileId: String, page: Int, bookmarks: List<Int>) {
         viewModelScope.launch {
-            repository.savePdfReadingState(fileId, page, bookmarks)
+            repository.updatePdfReadingState(fileId, page, bookmarks)
         }
     }
 
@@ -871,43 +569,11 @@ class LibraryViewModel internal constructor(
         return repository.computeAndCacheSha256(fileId)
     }
 
-    fun openScannedCandidate(candidate: ScannedFileCandidate) {
-        viewModelScope.launch {
-            val resolved = withContext(Dispatchers.IO) {
-                candidate.libraryFileId?.let { repository.findFileEntryById(it) }
-                    ?: candidate.localFilePath?.let { path ->
-                        val f = java.io.File(path)
-                        if (f.exists()) {
-                            repository.deviceIndex.queryByPath(path) ?: FileEntry(
-                                id = candidate.libraryFileId ?: candidate.id,
-                                name = candidate.name,
-                                category = candidate.category,
-                                mimeType = candidate.mimeType,
-                                sizeBytes = candidate.sizeBytes,
-                                modifiedAt = candidate.modifiedAt,
-                                externalPath = path
-                            )
-                        } else null
-                    }
-            }
-            if (resolved != null) {
-                openFileEntry(resolved)
-            } else {
-                showToast("This file is no longer accessible.")
-            }
-        }
-    }
-
     fun openFileEntry(entry: FileEntry) {
         val kind = entry.mediaKindOrNull
         if (kind != null) {
-            val folderQueue = libraryState.value.itemsFor(folderId = entry.folderId)
-            val categoryQueue = libraryState.value.itemsFor(kind = kind)
-            val queue = when {
-                folderQueue.any { it.id == entry.id } -> folderQueue
-                categoryQueue.any { it.id == entry.id } -> categoryQueue
-                else -> libraryState.value.items
-            }
+            val folderQueue = if (entry.isDeviceFile) emptyList() else libraryState.value.itemsFor(folderId = entry.folderId)
+            val queue = if (folderQueue.any { it.id == entry.id }) folderQueue else libraryState.value.allMediaItems
             val idx = queue.indexOfFirst { it.id == entry.id }
             if (idx >= 0) {
                 openPlayer(queue, idx)
@@ -1004,10 +670,36 @@ class LibraryViewModel internal constructor(
         val safeIndex = startIndex.coerceIn(0, queue.lastIndex)
         val controller = _controllerFlow.value
         if (controller == null) {
-            _toastMessage.value = "Player is initializing, please try again."
-            connectMediaController()
+            val startItem = queue[safeIndex]
+            _playerState.value = _playerState.value.copy(
+                isOpen = true,
+                queue = queue,
+                currentIndex = safeIndex,
+                isLoading = allowServiceConnection,
+                positionMs = 0L,
+                durationMs = startItem.durationMs,
+                audioTracks = emptyList(),
+                subtitleTracks = emptyList(),
+                externalSubtitles = emptyList(),
+                externalSubtitleName = null,
+                subtitleOffsetMs = 0L,
+                activeSubtitleText = null,
+                errorMessage = null
+            )
+            if (allowServiceConnection) {
+                pendingPlayRequest = queue to safeIndex
+                connectMediaController()
+            }
             return
         }
+        startPlaybackWithController(controller, queue, safeIndex)
+    }
+
+    private fun startPlaybackWithController(
+        controller: MediaController,
+        queue: List<MediaItem>,
+        safeIndex: Int
+    ) {
 
         val prefs = libraryState.value.preferences
         val resolvedMediaItems = mutableListOf<Media3Item>()
@@ -1101,6 +793,7 @@ class LibraryViewModel internal constructor(
     }
 
     fun closePlayer(stopPlayback: Boolean = true) {
+        pendingPlayRequest = null
         persistCurrentPosition(force = true)
         tickerJob?.cancel()
         tickerJob = null
@@ -1409,8 +1102,14 @@ class LibraryViewModel internal constructor(
         persistCurrentPosition(force = true)
         tickerJob?.cancel()
         activeImportJob?.cancel()
-        activeDeviceScanJob?.cancel()
-        repository.deviceScanner.stopWatching()
+        deviceScanJob?.cancel()
+        observerDebounceJob?.cancel()
+        mediaObserver?.let { obs ->
+            try {
+                getApplication<Application>().contentResolver.unregisterContentObserver(obs)
+            } catch (_: Exception) {
+            }
+        }
         _controllerFlow.value?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         super.onCleared()

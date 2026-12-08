@@ -18,7 +18,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.StoragePermissionHelper
 import com.example.model.MediaKind
 import com.example.model.ROOT_FOLDER_ID
 import com.example.ui.LibraryShell
@@ -77,16 +76,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private val storageSettingsLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) {
-        viewModel.refreshStoragePermissionStatus(wasExplicitRequest = true)
-    }
-
     private val legacyStoragePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        viewModel.refreshStoragePermissionStatus(wasExplicitRequest = true)
+        viewModel.onAppResumed()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -128,9 +121,7 @@ class MainActivity : ComponentActivity() {
                             requestNotificationPermissionIfNeeded()
                         }
                     },
-                    onRequestStoragePermission = {
-                        requestFullStoragePermission()
-                    }
+                    onRequestStoragePermission = { openStoragePermissionFlow() }
                 )
             }
         }
@@ -138,23 +129,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        viewModel.refreshStoragePermissionStatus(wasExplicitRequest = false)
-    }
-
-    private fun requestFullStoragePermission() {
-        if (StoragePermissionHelper.hasFullStoragePermission(this)) {
-            viewModel.refreshStoragePermissionStatus()
-            return
-        }
-        if (StoragePermissionHelper.requiresAllFilesSettings()) {
-            try {
-                storageSettingsLauncher.launch(StoragePermissionHelper.buildPermissionSettingsIntent(this))
-            } catch (_: Exception) {
-                viewModel.showToast("Could not open Android storage permission settings.")
-            }
-        } else {
-            legacyStoragePermissionLauncher.launch(StoragePermissionHelper.legacyPermissions())
-        }
+        viewModel.onAppResumed()
     }
 
     override fun onUserLeaveHint() {
@@ -193,6 +168,39 @@ class MainActivity : ComponentActivity() {
         if (!granted) {
             askedNotificationPermissionThisSession = true
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    private fun openStoragePermissionFlow() {
+        val helper = viewModel.permissionHelper
+        if (helper.requiresAllFilesSettingsScreen()) {
+            try {
+                startActivity(helper.buildManageAllFilesIntent())
+            } catch (_: Exception) {
+                try {
+                    startActivity(helper.buildAppDetailsSettingsIntent())
+                } catch (_: Exception) {
+                    viewModel.showToast("Open Android Settings to allow file access for PD PLAYER.")
+                }
+            }
+        } else {
+            val perms = helper.legacyRuntimePermissions()
+            val allGranted = perms.all { perm ->
+                ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
+            }
+            if (allGranted) {
+                viewModel.onAppResumed()
+            } else {
+                try {
+                    legacyStoragePermissionLauncher.launch(perms)
+                } catch (_: Exception) {
+                    try {
+                        startActivity(helper.buildAppDetailsSettingsIntent())
+                    } catch (_: Exception) {
+                        viewModel.showToast("Open Android Settings to allow storage access.")
+                    }
+                }
+            }
         }
     }
 

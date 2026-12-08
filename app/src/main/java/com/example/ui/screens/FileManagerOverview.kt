@@ -5,7 +5,6 @@ import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -28,23 +26,15 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.SdStorage
-import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.filled.TableChart
-import androidx.compose.material.icons.filled.TextSnippet
 import androidx.compose.material.icons.filled.TrendingUp
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -60,18 +50,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.LibraryState
-import com.example.model.DeviceCollectionFilter
-import com.example.model.DocumentSubType
+import com.example.data.StoragePermissionStatus
+import com.example.model.DiscoveredFilterCategory
 import com.example.model.FileCategory
 import com.example.model.FileEntry
+import com.example.model.FileTypeRegistry
 import com.example.model.StorageOverview
 import com.example.model.formatBytes
 import com.example.ui.components.DeviceScanProgressBanner
 import com.example.ui.components.FileEntryListTile
 import com.example.ui.components.FileTileAction
-import com.example.ui.components.StoragePermissionBannerCard
+import com.example.ui.components.StoragePermissionCard
 import com.example.ui.theme.JetBrainsMonoFamily
-import java.io.File
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -93,28 +83,33 @@ fun FileManagerOverviewContent(
     onToggleFavorite: (String) -> Unit,
     onFileAction: (FileEntry, FileTileAction) -> Unit,
     onRequestStoragePermission: (() -> Unit)? = null,
-    onTriggerDeviceScan: (() -> Unit)? = null,
-    onCancelDeviceScan: (() -> Unit)? = null,
-    onSelectCollection: ((DeviceCollectionFilter) -> Unit)? = null,
-    onOpenDeviceDirectory: ((String?) -> Unit)? = null
+    onDismissStorageBanner: (() -> Unit)? = null,
+    onOpenDeviceBrowser: (() -> Unit)? = null,
+    onSelectDiscoveredFilter: ((DiscoveredFilterCategory) -> Unit)? = null,
+    onCancelDeviceScan: (() -> Unit)? = null
 ) {
-    val libCounts = state.files.groupingBy { it.category }.eachCount()
-    val libSizes = state.files.groupBy { it.category }.mapValues { (_, list) -> list.sumOf { it.sizeBytes } }
+    val allFiles = state.allAccessibleFiles
+    val categoryCounts = allFiles.groupingBy { it.category }.eachCount()
+    val categorySizes = allFiles.groupBy { it.category }.mapValues { (_, list) -> list.sumOf { it.sizeBytes } }
 
     Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        if (!state.permissionStatus.isGranted && onRequestStoragePermission != null) {
-            StoragePermissionBannerCard(
-                status = state.permissionStatus,
-                onRequestPermission = onRequestStoragePermission
-            )
-        } else if (state.permissionStatus.isGranted && onTriggerDeviceScan != null) {
-            DeviceScanProgressBanner(
-                scanState = state.deviceScanState,
-                onCancel = { onCancelDeviceScan?.invoke() },
-                onRefresh = onTriggerDeviceScan
+        if (onRequestStoragePermission != null &&
+            state.storagePermissionStatus != StoragePermissionStatus.GRANTED &&
+            !state.storageBannerDismissed
+        ) {
+            StoragePermissionCard(
+                status = state.storagePermissionStatus,
+                onRequestPermission = onRequestStoragePermission,
+                onDismiss = onDismissStorageBanner
             )
         }
 
+        if (state.deviceScanProgress.isScanning && onCancelDeviceScan != null) {
+            DeviceScanProgressBanner(
+                progress = state.deviceScanProgress,
+                onCancel = onCancelDeviceScan
+            )
+        }
         // Storage summary card
         Column(
             modifier = Modifier
@@ -132,10 +127,7 @@ fun FileManagerOverviewContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
                             .size(40.dp)
@@ -152,18 +144,15 @@ fun FileManagerOverviewContent(
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        val totalFiles = state.files.size + state.deviceStats.totalFiles
                         val subtitle = if (storageOverview != null) {
-                            "${formatBytes(storageOverview.deviceUsedBytes)} used of ${formatBytes(storageOverview.deviceTotalBytes)} · $totalFiles accessible files"
+                            "${formatBytes(storageOverview.deviceUsedBytes)} used of ${formatBytes(storageOverview.deviceTotalBytes)} · ${formatBytes(storageOverview.totalAccessibleBytes)} accessible"
                         } else {
-                            "$totalFiles files · ${formatBytes(state.totalDisplayBytes + state.deviceStats.totalBytes)} accessible"
+                            "${allFiles.size} files · ${formatBytes(state.totalDisplayBytes)} accessible"
                         }
                         Text(
                             text = subtitle,
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -202,13 +191,11 @@ fun FileManagerOverviewContent(
                     Triple(FileCategory.AUDIO, Icons.Filled.GraphicEq, "Audio"),
                     Triple(FileCategory.DOCUMENT, Icons.Filled.Description, "Documents"),
                     Triple(FileCategory.ARCHIVE, Icons.Filled.FolderZip, "Archives"),
-                    Triple(FileCategory.APK, Icons.Filled.Android, "APK"),
-                    Triple(FileCategory.OTHER, Icons.Filled.InsertDriveFile, "Other")
+                    Triple(FileCategory.APK, Icons.Filled.Android, "Installers")
                 )
                 tiles.forEach { (cat, icon, label) ->
-                    val devTotals = state.deviceStats.categoryTotals[cat]
-                    val count = (libCounts[cat] ?: 0) + (devTotals?.first ?: 0)
-                    val size = (libSizes[cat] ?: 0L) + (devTotals?.second ?: 0L)
+                    val count = categoryCounts[cat] ?: 0
+                    val size = categorySizes[cat] ?: 0L
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -238,46 +225,47 @@ fun FileManagerOverviewContent(
                     }
                 }
             }
-        }
-
-        // Document types & Smart collections
-        if (onSelectCollection != null && state.permissionStatus.isGranted) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Collections & document types",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onBackground
+            if (onSelectDiscoveredFilter != null) {
+                val quickFilters = listOf(
+                    DiscoveredFilterCategory.DOWNLOADS,
+                    DiscoveredFilterCategory.RECENTLY_MODIFIED,
+                    DiscoveredFilterCategory.LARGE_FILES,
+                    DiscoveredFilterCategory.PDF,
+                    DiscoveredFilterCategory.WORD,
+                    DiscoveredFilterCategory.EXCEL,
+                    DiscoveredFilterCategory.POWERPOINT,
+                    DiscoveredFilterCategory.TEXT
                 )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    val subtypeCounts = state.deviceStats.documentSubtypes.associateBy { it.subtype }
-                    val pills = listOf(
-                        Triple(DeviceCollectionFilter.DOWNLOADS, Icons.Filled.Download, "Downloads (${state.deviceStats.downloadsCount})"),
-                        Triple(DeviceCollectionFilter.RECENT, Icons.Filled.History, "Recent (${state.deviceStats.recentCount})"),
-                        Triple(DeviceCollectionFilter.LARGE, Icons.Filled.TrendingUp, "Large (${state.deviceStats.largeCount})"),
-                        Triple(DeviceCollectionFilter.PDF, Icons.Filled.PictureAsPdf, "PDF (${subtypeCounts[DocumentSubType.PDF]?.fileCount ?: 0})"),
-                        Triple(DeviceCollectionFilter.WORD, Icons.Filled.Description, "Word (${subtypeCounts[DocumentSubType.WORD]?.fileCount ?: 0})"),
-                        Triple(DeviceCollectionFilter.EXCEL, Icons.Filled.TableChart, "Excel (${subtypeCounts[DocumentSubType.EXCEL]?.fileCount ?: 0})"),
-                        Triple(DeviceCollectionFilter.POWERPOINT, Icons.Filled.Slideshow, "Slides (${subtypeCounts[DocumentSubType.POWERPOINT]?.fileCount ?: 0})"),
-                        Triple(DeviceCollectionFilter.TEXT, Icons.Filled.TextSnippet, "Text (${subtypeCounts[DocumentSubType.TEXT]?.fileCount ?: 0})")
-                    )
-                    pills.forEach { (filter, icon, label) ->
-                        FilterChip(
-                            selected = false,
-                            onClick = { onSelectCollection(filter) },
-                            leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            label = { Text(label) }
-                        )
+                    quickFilters.forEach { filter ->
+                        val count = allFiles.count { FileTypeRegistry.matchesFilter(it, filter) }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(MaterialTheme.colorScheme.surface)
+                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(999.dp))
+                                .clickable { onSelectDiscoveredFilter(filter) }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .testTag("overview_quick_filter_${filter.name.lowercase()}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "${filter.label} ($count)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Storage Locations (Device Storage + App Library + Linked SAF / SD / USB)
+        // Storage Locations (Internal Device Storage + App Library + Linked SAF / SD / USB)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -299,29 +287,20 @@ fun FileManagerOverviewContent(
                 }
             }
 
-            if (state.permissionStatus.isGranted && onOpenDeviceDirectory != null) {
-                if (state.deviceStorageRoots.isEmpty()) {
-                    LocationCard(
-                        icon = Icons.Filled.PhoneAndroid,
-                        title = "Internal Shared Storage",
-                        subtitle = "${state.deviceStats.totalFiles} files · ${formatBytes(state.deviceStats.totalBytes)} · Tap to browse",
-                        onClick = { onOpenDeviceDirectory(null) }
-                    )
+            if (onOpenDeviceBrowser != null) {
+                val deviceSubtitle = if (state.storagePermissionStatus == StoragePermissionStatus.GRANTED) {
+                    "${state.discoveredFiles.size} discovered files · ${formatBytes(state.totalDiscoveredBytes)} · Browse device folders"
                 } else {
-                    state.deviceStorageRoots.forEachIndexed { idx, rootPath ->
-                        val title = if (idx == 0) "Internal Shared Storage" else "External Volume (${File(rootPath).name})"
-                        LocationCard(
-                            icon = if (idx == 0) Icons.Filled.PhoneAndroid else Icons.Filled.SdStorage,
-                            title = title,
-                            subtitle = if (idx == 0) {
-                                "${state.deviceStats.totalFiles} indexed files · ${formatBytes(state.deviceStats.totalBytes)} · Browse folders"
-                            } else {
-                                "$rootPath · Browse folders"
-                            },
-                            onClick = { onOpenDeviceDirectory(rootPath) }
-                        )
-                    }
+                    "Grant all files access to browse shared device folders"
                 }
+                LocationCard(
+                    icon = Icons.Filled.Storage,
+                    title = "Internal Storage (Device folders)",
+                    subtitle = deviceSubtitle,
+                    isError = state.storagePermissionStatus == StoragePermissionStatus.REVOKED,
+                    modifier = Modifier.testTag("overview_device_storage_card"),
+                    onClick = onOpenDeviceBrowser
+                )
             }
 
             LocationCard(
@@ -367,8 +346,8 @@ fun FileManagerOverviewContent(
             }
         }
 
-        // Recent files preview (device recent merged with library)
-        val recent = (storageOverview?.recentFiles?.takeIf { it.isNotEmpty() } ?: state.recentlyAddedFiles).take(4)
+        // Recent files preview
+        val recent = state.recentlyAddedFiles.take(4)
         if (recent.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -396,10 +375,11 @@ private fun LocationCard(
     title: String,
     subtitle: String,
     isError: Boolean = false,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(MaterialTheme.colorScheme.surface)

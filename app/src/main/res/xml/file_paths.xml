@@ -3,5 +3,5 @@
     <files-path name="library_files" path="library/" />
     <files-path name="media_files" path="media/" />
     <cache-path name="shared_cache" path="shared/" />
-    <external-path name="external_files" path="." />
+    <external-path name="shared_storage" path="." />
 </paths>

@@ -33,37 +33,46 @@ data class FileTypeInfo(
     val viewerCapability: ViewerCapability
 )
 
-object FileTypeRegistry {
-    val IMAGE_IN_APP = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
-    val IMAGE_ALL = IMAGE_IN_APP + "svg"
+enum class DiscoveredFilterCategory(val label: String) {
+    ALL("All"),
+    VIDEOS("Videos"),
+    IMAGES("Images"),
+    AUDIO("Audio"),
+    PDF("PDF"),
+    WORD("Word"),
+    EXCEL("Excel"),
+    POWERPOINT("PowerPoint"),
+    TEXT("Text"),
+    ARCHIVES("Archives"),
+    APK("APK"),
+    DOWNLOADS("Downloads"),
+    RECENTLY_MODIFIED("Recent"),
+    LARGE_FILES("Large files"),
+    OTHER("Other")
+}
 
-    val TEXT_EXTENSIONS = setOf("txt", "csv", "json", "xml", "log", "md", "srt", "vtt")
-    val OFFICE_EXTENSIONS = setOf("doc", "docx", "xls", "xlsx", "ppt", "pptx")
-    val DOCUMENT_EXTENSIONS = setOf("pdf", "rtf") + TEXT_EXTENSIONS + OFFICE_EXTENSIONS
+object FileTypeRegistry {
+    val IMAGE_IN_APP = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif")
+    val IMAGE_ALL = IMAGE_IN_APP + setOf("svg", "ico", "tif", "tiff")
+
+    val PDF_EXTENSIONS = setOf("pdf")
+    val WORD_EXTENSIONS = setOf("doc", "docx", "odt", "rtf")
+    val EXCEL_EXTENSIONS = setOf("xls", "xlsx", "ods", "csv", "tsv")
+    val POWERPOINT_EXTENSIONS = setOf("ppt", "pptx", "odp")
+    val TEXT_EXTENSIONS = setOf(
+        "txt", "csv", "json", "xml", "log", "md", "srt", "vtt",
+        "ini", "yaml", "yml", "properties", "tsv", "conf", "cfg"
+    )
+    val OFFICE_EXTENSIONS = setOf("doc", "docx", "odt", "xls", "xlsx", "ods", "ppt", "pptx", "odp")
+    val DOCUMENT_EXTENSIONS = PDF_EXTENSIONS + setOf("rtf") + TEXT_EXTENSIONS + OFFICE_EXTENSIONS
 
     val ARCHIVE_IN_APP = setOf("zip")
-    val ARCHIVE_ALL = ARCHIVE_IN_APP + setOf("rar", "7z", "tar", "gz")
-
-    val WORD_EXTENSIONS = setOf("doc", "docx", "rtf", "odt")
-    val EXCEL_EXTENSIONS = setOf("xls", "xlsx", "ods", "csv")
-    val POWERPOINT_EXTENSIONS = setOf("ppt", "pptx", "odp")
+    val ARCHIVE_ALL = ARCHIVE_IN_APP + setOf("rar", "7z", "tar", "gz", "bz2", "xz", "tgz")
 
     fun extensionOf(name: String): String {
         val dot = name.lastIndexOf('.')
         if (dot < 0 || dot == name.length - 1) return ""
         return name.substring(dot + 1).lowercase(Locale.ROOT)
-    }
-
-    fun documentSubTypeOf(name: String): DocumentSubType {
-        val ext = extensionOf(name)
-        return when {
-            ext == "pdf" -> DocumentSubType.PDF
-            ext in WORD_EXTENSIONS -> DocumentSubType.WORD
-            ext in EXCEL_EXTENSIONS -> DocumentSubType.EXCEL
-            ext in POWERPOINT_EXTENSIONS -> DocumentSubType.POWERPOINT
-            ext in TEXT_EXTENSIONS -> DocumentSubType.TEXT
-            else -> DocumentSubType.OTHER
-        }
     }
 
     fun classify(name: String, hintedMime: String? = null): FileTypeInfo {
@@ -73,7 +82,7 @@ object FileTypeRegistry {
             ext in VIDEO_EXTENSIONS -> FileTypeInfo(ext, FileCategory.VIDEO, mime, ViewerCapability.IN_APP_MEDIA)
             ext in AUDIO_EXTENSIONS -> FileTypeInfo(ext, FileCategory.AUDIO, mime, ViewerCapability.IN_APP_MEDIA)
             ext in IMAGE_IN_APP -> FileTypeInfo(ext, FileCategory.IMAGE, mime, ViewerCapability.IN_APP_IMAGE)
-            ext == "svg" -> FileTypeInfo(ext, FileCategory.IMAGE, mime, ViewerCapability.EXTERNAL_ONLY)
+            ext in IMAGE_ALL -> FileTypeInfo(ext, FileCategory.IMAGE, mime, ViewerCapability.EXTERNAL_ONLY)
             ext == "pdf" -> FileTypeInfo(ext, FileCategory.DOCUMENT, mime, ViewerCapability.IN_APP_PDF)
             ext in TEXT_EXTENSIONS -> FileTypeInfo(ext, FileCategory.DOCUMENT, mime, ViewerCapability.IN_APP_TEXT)
             ext == "rtf" -> FileTypeInfo(ext, FileCategory.DOCUMENT, mime, ViewerCapability.IN_APP_TEXT)
@@ -93,6 +102,48 @@ object FileTypeRegistry {
         }
     }
 
+    fun matchesFilter(
+        entry: FileEntry,
+        filter: DiscoveredFilterCategory,
+        largeThresholdBytes: Long = DEFAULT_LARGE_FILE_BYTES,
+        recentCutoffMs: Long = System.currentTimeMillis() - SEVEN_DAYS_MS
+    ): Boolean {
+        val ext = extensionOf(entry.name)
+        val mod = entry.modifiedAt.takeIf { it > 0L } ?: entry.addedAt
+        return when (filter) {
+            DiscoveredFilterCategory.ALL -> true
+            DiscoveredFilterCategory.VIDEOS -> entry.category == FileCategory.VIDEO
+            DiscoveredFilterCategory.IMAGES -> entry.category == FileCategory.IMAGE
+            DiscoveredFilterCategory.AUDIO -> entry.category == FileCategory.AUDIO
+            DiscoveredFilterCategory.PDF -> ext in PDF_EXTENSIONS || entry.mimeType == "application/pdf"
+            DiscoveredFilterCategory.WORD -> ext in WORD_EXTENSIONS
+            DiscoveredFilterCategory.EXCEL -> ext in EXCEL_EXTENSIONS
+            DiscoveredFilterCategory.POWERPOINT -> ext in POWERPOINT_EXTENSIONS
+            DiscoveredFilterCategory.TEXT -> ext in TEXT_EXTENSIONS && ext !in EXCEL_EXTENSIONS
+            DiscoveredFilterCategory.ARCHIVES -> entry.category == FileCategory.ARCHIVE
+            DiscoveredFilterCategory.APK -> entry.category == FileCategory.APK
+            DiscoveredFilterCategory.DOWNLOADS -> entry.isInDownloads
+            DiscoveredFilterCategory.RECENTLY_MODIFIED -> mod >= recentCutoffMs
+            DiscoveredFilterCategory.LARGE_FILES -> entry.sizeBytes >= largeThresholdBytes
+            DiscoveredFilterCategory.OTHER -> entry.category == FileCategory.OTHER
+        }
+    }
+
+    fun detailedTypeLabel(entry: FileEntry): String {
+        val ext = extensionOf(entry.name)
+        return when {
+            ext in PDF_EXTENSIONS -> "PDF"
+            ext in WORD_EXTENSIONS -> "Word"
+            ext in EXCEL_EXTENSIONS -> if (ext == "csv") "CSV" else "Excel"
+            ext in POWERPOINT_EXTENSIONS -> "PowerPoint"
+            ext in TEXT_EXTENSIONS -> "Text"
+            else -> entry.category.label
+        }
+    }
+
+    const val DEFAULT_LARGE_FILE_BYTES = 10L * 1024L * 1024L
+    const val SEVEN_DAYS_MS = 7L * 24L * 60L * 60L * 1000L
+
     fun mimeTypeFor(ext: String, hintedMime: String? = null): String {
         val normalized = ext.lowercase(Locale.ROOT)
         return when (normalized) {
@@ -101,19 +152,24 @@ object FileTypeRegistry {
             "webp" -> "image/webp"
             "gif" -> "image/gif"
             "bmp" -> "image/bmp"
+            "heic", "heif" -> "image/heif"
             "svg" -> "image/svg+xml"
             "pdf" -> "application/pdf"
-            "txt", "log", "md", "srt", "vtt" -> "text/plain"
+            "txt", "log", "md", "srt", "vtt", "ini", "yaml", "yml", "properties", "conf", "cfg" -> "text/plain"
             "csv" -> "text/csv"
+            "tsv" -> "text/tab-separated-values"
             "json" -> "application/json"
             "xml" -> "application/xml"
             "rtf" -> "application/rtf"
             "doc" -> "application/msword"
             "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            "odt" -> "application/vnd.oasis.opendocument.text"
             "xls" -> "application/vnd.ms-excel"
             "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            "ods" -> "application/vnd.oasis.opendocument.spreadsheet"
             "ppt" -> "application/vnd.ms-powerpoint"
             "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            "odp" -> "application/vnd.oasis.opendocument.presentation"
             "mp4", "m4v" -> "video/mp4"
             "mkv" -> "video/x-matroska"
             "mov" -> "video/quicktime"
@@ -133,7 +189,9 @@ object FileTypeRegistry {
             "rar" -> "application/vnd.rar"
             "7z" -> "application/x-7z-compressed"
             "tar" -> "application/x-tar"
-            "gz" -> "application/gzip"
+            "gz", "tgz" -> "application/gzip"
+            "bz2" -> "application/x-bzip2"
+            "xz" -> "application/x-xz"
             "apk" -> "application/vnd.android.package-archive"
             else -> hintedMime?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
         }
@@ -166,14 +224,14 @@ data class FileEntry(
     val album: String? = null,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
-    val externalPath: String? = null,
-    val isDownload: Boolean = false
+    val deviceFilePath: String? = null,
+    val isInDownloads: Boolean = false
 ) {
     val isLinkedExternal: Boolean
         get() = !externalUri.isNullOrBlank()
 
     val isDeviceFile: Boolean
-        get() = !externalPath.isNullOrBlank()
+        get() = !deviceFilePath.isNullOrBlank()
 
     val mediaKindOrNull: MediaKind?
         get() = when (category) {
@@ -205,7 +263,7 @@ data class FileEntry(
             mimeType = mimeType,
             videoWidth = videoWidth,
             videoHeight = videoHeight,
-            externalPath = externalPath
+            deviceFilePath = deviceFilePath
         )
     }
 
@@ -236,11 +294,59 @@ data class FileEntry(
                 album = item.album,
                 videoWidth = item.videoWidth,
                 videoHeight = item.videoHeight,
-                externalPath = item.externalPath
+                deviceFilePath = item.deviceFilePath
             )
         }
     }
 }
+
+@Serializable
+data class DeviceFileUserState(
+    val favorite: Boolean = false,
+    val lastOpenedAt: Long? = null,
+    val resumeMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val lastPdfPage: Int = 0,
+    val pdfBookmarks: List<Int> = emptyList(),
+    val contentHash: String? = null
+)
+
+@Serializable
+data class DiscoveredFileRecord(
+    val canonicalPath: String,
+    val name: String,
+    val sizeBytes: Long,
+    val modifiedAt: Long,
+    val category: FileCategory,
+    val mimeType: String,
+    val isInDownloads: Boolean = false
+)
+
+data class DeviceDirectoryNode(
+    val path: String,
+    val name: String,
+    val isDirectory: Boolean,
+    val sizeBytes: Long,
+    val modifiedAt: Long,
+    val childCount: Int? = null,
+    val entry: FileEntry? = null,
+    val isRestricted: Boolean = false,
+    val isReadable: Boolean = true,
+    val isWritable: Boolean = true
+)
+
+data class DeviceScanProgress(
+    val isScanning: Boolean = false,
+    val scannedDirectories: Int = 0,
+    val discoveredFilesCount: Int = 0,
+    val skippedRestrictedCount: Int = 0,
+    val unreadableFilesCount: Int = 0,
+    val currentDirectory: String = "",
+    val isIncremental: Boolean = false,
+    val cancelled: Boolean = false,
+    val lastCompletedAt: Long? = null,
+    val errorMessage: String? = null
+)
 
 @Serializable
 data class RecycleBinEntry(
@@ -278,81 +384,8 @@ data class PersistedLibraryPayloadV2(
     val linkedFolders: List<LinkedFolder> = emptyList(),
     val recycleBin: List<RecycleBinEntry> = emptyList(),
     val hashCache: Map<String, CachedFileHash> = emptyMap(),
-    val duplicateHistory: List<DuplicateScanHistoryEntry> = emptyList()
-)
-
-@Serializable
-enum class DocumentSubType(val label: String) {
-    PDF("PDF"),
-    WORD("Word"),
-    EXCEL("Excel"),
-    POWERPOINT("PowerPoint"),
-    TEXT("Text"),
-    OTHER("Other docs")
-}
-
-enum class DeviceCollectionFilter(val label: String) {
-    ALL("All"),
-    VIDEOS("Videos"),
-    IMAGES("Images"),
-    AUDIO("Audio"),
-    PDF("PDF"),
-    WORD("Word"),
-    EXCEL("Excel"),
-    POWERPOINT("PowerPoint"),
-    TEXT("Text"),
-    ARCHIVES("Archives"),
-    APK("APK"),
-    OTHER("Other"),
-    DOWNLOADS("Downloads"),
-    RECENT("Recent"),
-    LARGE("Large files")
-}
-
-data class StoragePermissionStatus(
-    val isGranted: Boolean = false,
-    val requiresAllFilesSettings: Boolean = false,
-    val shouldShowRationale: Boolean = false,
-    val statusLabel: String = "Permission required",
-    val explanation: String = ""
-)
-
-data class DeviceScanState(
-    val isScanning: Boolean = false,
-    val scannedFiles: Int = 0,
-    val scannedDirectories: Int = 0,
-    val currentDirectory: String = "",
-    val lastScanAt: Long? = null,
-    val totalIndexedFiles: Int = 0,
-    val totalIndexedBytes: Long = 0L,
-    val error: String? = null
-)
-
-data class DeviceDirectoryNode(
-    val path: String,
-    val name: String,
-    val childFileCount: Int,
-    val childDirCount: Int,
-    val modifiedAt: Long,
-    val isProtected: Boolean = false,
-    val isReadable: Boolean = true
-)
-
-data class DocumentSubtypeStat(
-    val subtype: DocumentSubType,
-    val fileCount: Int,
-    val totalBytes: Long
-)
-
-data class DeviceStorageIndexStats(
-    val totalFiles: Int = 0,
-    val totalBytes: Long = 0L,
-    val downloadsCount: Int = 0,
-    val downloadsBytes: Long = 0L,
-    val recentCount: Int = 0,
-    val largeCount: Int = 0,
-    val categoryTotals: Map<FileCategory, Pair<Int, Long>> = emptyMap(),
-    val documentSubtypes: List<DocumentSubtypeStat> = emptyList()
+    val duplicateHistory: List<DuplicateScanHistoryEntry> = emptyList(),
+    val deviceFileStates: Map<String, DeviceFileUserState> = emptyMap()
 )
 
 enum class SortField(val label: String) {
@@ -422,20 +455,18 @@ data class StorageOverview(
     val volumes: List<StorageVolumeSummary>,
     val scannedFileCount: Int,
     val linkedUnreadableCount: Int,
-    val deviceIndexedFiles: Int = 0,
-    val deviceIndexedBytes: Long = 0L,
-    val downloadsCount: Int = 0,
-    val downloadsBytes: Long = 0L,
-    val documentSubtypes: List<DocumentSubtypeStat> = emptyList(),
-    val recentFiles: List<FileEntry> = emptyList(),
-    val largestFiles: List<FileEntry> = emptyList(),
-    val hasAllFilesPermission: Boolean = false
+    val discoveredSharedBytes: Long = 0L,
+    val discoveredSharedCount: Int = 0,
+    val restrictedAreasCount: Int = 0,
+    val recentFiles: List<ScannedFileCandidate> = emptyList(),
+    val largestFiles: List<ScannedFileCandidate> = emptyList(),
+    val granularCounts: Map<DiscoveredFilterCategory, Pair<Int, Long>> = emptyMap()
 ) {
     val totalAccessibleBytes: Long
-        get() = appPrivateBytes + linkedAccessibleBytes + recycleBinBytes + deviceIndexedBytes
+        get() = appPrivateBytes + linkedAccessibleBytes + discoveredSharedBytes + recycleBinBytes
 
     val osAndOtherAppsBytes: Long
-        get() = (deviceUsedBytes - appPrivateBytes - recycleBinBytes - deviceIndexedBytes).coerceAtLeast(0L)
+        get() = (deviceUsedBytes - appPrivateBytes - discoveredSharedBytes - recycleBinBytes).coerceAtLeast(0L)
 }
 
 data class ScannedFileCandidate(
@@ -528,6 +559,27 @@ fun formatDateTime(timestampMs: Long): String {
     if (timestampMs <= 0L) return "Unknown"
     val fmt = SimpleDateFormat("MMM d, yyyy · HH:mm", Locale.getDefault())
     return fmt.format(Date(timestampMs))
+}
+
+fun sortFileEntries(
+    entries: List<FileEntry>,
+    field: SortField,
+    direction: SortDirection
+): List<FileEntry> {
+    val comparator = when (field) {
+        SortField.NAME -> compareBy<FileEntry> { (it.title ?: it.name).lowercase(Locale.ROOT) }
+            .thenBy { it.name.lowercase(Locale.ROOT) }
+        SortField.DATE_MODIFIED -> compareBy<FileEntry> {
+            it.modifiedAt.takeIf { m -> m > 0L } ?: it.addedAt
+        }.thenBy { it.name.lowercase(Locale.ROOT) }
+        SortField.SIZE -> compareBy<FileEntry> { it.sizeBytes }
+            .thenBy { it.name.lowercase(Locale.ROOT) }
+        SortField.TYPE -> compareBy<FileEntry> { FileTypeRegistry.detailedTypeLabel(it).lowercase(Locale.ROOT) }
+            .thenBy { FileTypeRegistry.extensionOf(it.name) }
+            .thenBy { it.name.lowercase(Locale.ROOT) }
+    }
+    val sorted = entries.sortedWith(comparator)
+    return if (direction == SortDirection.DESC) sorted.reversed() else sorted
 }
 
 fun formatRelativeAge(timestampMs: Long, nowMs: Long = System.currentTimeMillis()): String {

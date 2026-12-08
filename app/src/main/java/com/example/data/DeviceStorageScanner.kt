@@ -1,423 +1,792 @@
 package com.example.data
 
 import android.content.Context
-import android.database.ContentObserver
-import android.net.Uri
 import android.os.Build
 import android.os.Environment
-import android.os.Handler
-import android.os.Looper
 import android.os.storage.StorageManager
-import android.provider.MediaStore
 import com.example.model.DeviceDirectoryNode
-import com.example.model.DeviceScanState
-import com.example.model.DeviceStorageIndexStats
-import com.example.model.DocumentSubType
-import com.example.model.FileCategory
+import com.example.model.DeviceFileUserState
+import com.example.model.DeviceScanProgress
+import com.example.model.DiscoveredFileRecord
 import com.example.model.FileEntry
 import com.example.model.FileTypeRegistry
-import com.example.model.ROOT_FOLDER_ID
+import com.example.model.SortDirection
+import com.example.model.SortField
+import com.example.model.sortFileEntries
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.util.Locale
 
-data class DirectoryListingResult(
-    val currentPath: String,
-    val isProtectedBlocked: Boolean,
-    val protectedReason: String? = null,
-    val directories: List<DeviceDirectoryNode> = emptyList(),
-    val files: List<FileEntry> = emptyList()
+@Serializable
+data class DiscoveredIndexPayload(
+    val lastScanAt: Long = 0L,
+    val records: List<DiscoveredFileRecord> = emptyList()
+)
+
+data class DeviceDirectoryListing(
+    val directory: File,
+    val nodes: List<DeviceDirectoryNode>,
+    val isRestricted: Boolean = false,
+    val errorMessage: String? = null
+)
+
+data class DeviceScanOutput(
+    val entries: List<FileEntry>,
+    val skippedRestrictedCount: Int,
+    val unreadableFilesCount: Int,
+    val scannedDirectories: Int,
+    val isIncremental: Boolean,
+    val reusedCount: Int,
+    val addedOrModifiedCount: Int,
+    val removedCount: Int,
+    val completedAt: Long
+)
+
+data class FileOperationBatchResult(
+    val succeededCount: Int,
+    val errors: List<String> = emptyList()
 )
 
 class DeviceStorageScanner(
     private val context: Context,
-    private val index: DeviceFileIndex,
-    private val rootsProvider: () -> List<File> = { defaultStorageRoots(context) }
+    private val storage: MediaStorage,
+    private val rootsProvider: () -> List<File> = { defaultSharedRoots(context) }
 ) {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
 
-    private var contentObserver: ContentObserver? = null
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private var debounceRunnable: Runnable? = null
+    private val indexCacheFile: File
+        get() = File(context.filesDir, INDEX_FILE_NAME)
 
-    fun availableRoots(): List<File> {
+    fun accessibleRoots(): List<File> {
         return rootsProvider()
-            .filter { it.exists() && it.isDirectory && it.canRead() }
-            .distinctBy { file -> runCatching { file.canonicalPath }.getOrElse { file.absolutePath } }
-    }
-
-    suspend fun scanAll(
-        incremental: Boolean = true,
-        onProgress: (DeviceScanState) -> Unit = {}
-    ): DeviceStorageIndexStats = withContext(Dispatchers.IO) {
-        val roots = availableRoots()
-        val scanToken = System.currentTimeMillis()
-        val appPrivatePrefixes = listOfNotNull(
-            runCatching { context.filesDir.canonicalPath }.getOrNull(),
-            runCatching { context.cacheDir.canonicalPath }.getOrNull()
-        )
-        val visitedDirs = HashSet<String>()
-        val pendingBatch = ArrayList<IndexedFileRecord>(BATCH_SIZE)
-        val unchangedPaths = ArrayList<String>(BATCH_SIZE)
-
-        var scannedFiles = 0
-        var scannedDirs = 0
-
-        try {
-            for (root in roots) {
-                currentCoroutineContext().ensureActive()
-                val queue = ArrayDeque<File>()
-                queue.add(root)
-
-                while (queue.isNotEmpty()) {
-                    currentCoroutineContext().ensureActive()
-                    val dir = queue.removeFirst()
-                    val canonicalDir = runCatching { dir.canonicalPath }.getOrNull() ?: continue
-                    if (!visitedDirs.add(canonicalDir)) continue
-                    if (isProtectedPath(canonicalDir, appPrivatePrefixes)) continue
-                    if (shouldSkipSystemOrCacheDir(dir.name)) continue
-
-                    scannedDirs++
-                    if (scannedDirs == 1 || scannedDirs % 15 == 0) {
-                        onProgress(
-                            DeviceScanState(
-                                isScanning = true,
-                                scannedFiles = scannedFiles,
-                                scannedDirectories = scannedDirs,
-                                currentDirectory = dir.name.ifBlank { canonicalDir }
-                            )
-                        )
-                    }
-
-                    val existingSignatures = if (incremental) {
-                        index.signaturesInParent(dir.absolutePath)
-                    } else {
-                        emptyMap()
-                    }
-
-                    val children = try {
-                        dir.listFiles()
-                    } catch (_: SecurityException) {
-                        null
-                    } catch (_: Exception) {
-                        null
-                    } ?: continue
-
-                    val isInDownloads = isDownloadsPath(dir.absolutePath)
-
-                    for (child in children) {
-                        currentCoroutineContext().ensureActive()
-                        try {
-                            if (child.isDirectory) {
-                                val childCanon = runCatching { child.canonicalPath }.getOrNull() ?: continue
-                                if (!isProtectedPath(childCanon, appPrivatePrefixes) &&
-                                    !shouldSkipSystemOrCacheDir(child.name) &&
-                                    child.canRead()
-                                ) {
-                                    queue.addLast(child)
-                                }
-                            } else if (child.isFile && child.canRead()) {
-                                val childPath = child.absolutePath
-                                val size = child.length().coerceAtLeast(0L)
-                                val mod = child.lastModified().coerceAtLeast(0L)
-                                scannedFiles++
-
-                                val prev = existingSignatures[childPath]
-                                if (incremental && prev != null && prev.first == size && prev.second == mod) {
-                                    unchangedPaths.add(childPath)
-                                    if (unchangedPaths.size >= BATCH_SIZE) {
-                                        index.touchScanTokenForPaths(unchangedPaths, scanToken)
-                                        unchangedPaths.clear()
-                                    }
-                                } else {
-                                    val typeInfo = FileTypeRegistry.classify(child.name)
-                                    val subType = if (typeInfo.category == FileCategory.DOCUMENT) {
-                                        FileTypeRegistry.documentSubTypeOf(child.name)
-                                    } else {
-                                        DocumentSubType.OTHER
-                                    }
-                                    pendingBatch.add(
-                                        IndexedFileRecord(
-                                            id = DeviceFileIndex.deterministicIdForPath(childPath),
-                                            filePath = childPath,
-                                            parentPath = dir.absolutePath,
-                                            name = child.name,
-                                            extension = typeInfo.extension,
-                                            category = typeInfo.category,
-                                            docSubType = subType,
-                                            mimeType = typeInfo.mimeType,
-                                            sizeBytes = size,
-                                            modifiedAt = mod.takeIf { it > 0L } ?: scanToken,
-                                            createdAt = mod.takeIf { it > 0L } ?: scanToken,
-                                            isDownload = isInDownloads,
-                                            scanToken = scanToken
-                                        )
-                                    )
-                                    if (pendingBatch.size >= BATCH_SIZE) {
-                                        index.upsertBatch(pendingBatch)
-                                        pendingBatch.clear()
-                                    }
-                                }
-                            }
-                        } catch (_: SecurityException) {
-                            // Gracefully skip unreadable file entries without crashing scan
-                        }
-                    }
-                }
-            }
-
-            if (unchangedPaths.isNotEmpty()) {
-                index.touchScanTokenForPaths(unchangedPaths, scanToken)
-                unchangedPaths.clear()
-            }
-            if (pendingBatch.isNotEmpty()) {
-                index.upsertBatch(pendingBatch)
-                pendingBatch.clear()
-            }
-            for (root in roots) {
-                index.pruneMissingUnderRoot(root.absolutePath, scanToken)
-            }
-        } catch (ce: CancellationException) {
-            if (pendingBatch.isNotEmpty()) {
-                runCatching { index.upsertBatch(pendingBatch) }
-            }
-            throw ce
-        }
-
-        val stats = index.queryStats()
-        onProgress(
-            DeviceScanState(
-                isScanning = false,
-                scannedFiles = scannedFiles,
-                scannedDirectories = scannedDirs,
-                currentDirectory = "",
-                lastScanAt = System.currentTimeMillis(),
-                totalIndexedFiles = stats.totalFiles,
-                totalIndexedBytes = stats.totalBytes
-            )
-        )
-        stats
-    }
-
-    fun listDirectory(dir: File, showHidden: Boolean = false): DirectoryListingResult {
-        val appPrivatePrefixes = listOfNotNull(
-            runCatching { context.filesDir.canonicalPath }.getOrNull(),
-            runCatching { context.cacheDir.canonicalPath }.getOrNull()
-        )
-        val canon = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
-        if (isProtectedPath(canon, appPrivatePrefixes)) {
-            return DirectoryListingResult(
-                currentPath = dir.absolutePath,
-                isProtectedBlocked = true,
-                protectedReason = "Android Scoped Storage prevents third-party file managers from reading other apps' private folders (Android/data, Android/obb, and system partitions)."
-            )
-        }
-        if (!dir.exists() || !dir.isDirectory || !dir.canRead()) {
-            return DirectoryListingResult(
-                currentPath = dir.absolutePath,
-                isProtectedBlocked = true,
-                protectedReason = "This folder is unavailable or unreadable without additional system privileges."
-            )
-        }
-
-        val children = try {
-            dir.listFiles()
-        } catch (_: SecurityException) {
-            null
-        } catch (_: Exception) {
-            null
-        } ?: return DirectoryListingResult(
-            currentPath = dir.absolutePath,
-            isProtectedBlocked = true,
-            protectedReason = "Permission denied when reading ${dir.name}."
-        )
-
-        val directories = mutableListOf<DeviceDirectoryNode>()
-        val rawFiles = mutableListOf<File>()
-
-        for (child in children) {
-            if (!showHidden && child.name.startsWith(".")) continue
-            if (child.isDirectory) {
-                val childCanon = runCatching { child.canonicalPath }.getOrElse { child.absolutePath }
-                val blocked = isProtectedPath(childCanon, appPrivatePrefixes)
-                val subChildren = if (!blocked && child.canRead()) {
-                    try {
-                        child.listFiles()
-                    } catch (_: Exception) {
-                        null
-                    }
-                } else {
+            .mapNotNull { dir ->
+                try {
+                    if (dir.exists() && dir.isDirectory && dir.canRead()) {
+                        File(dir.canonicalPath)
+                    } else null
+                } catch (_: Exception) {
                     null
                 }
-                val fileCount = subChildren?.count { it.isFile && (showHidden || !it.name.startsWith(".")) } ?: 0
-                val dirCount = subChildren?.count { it.isDirectory && (showHidden || !it.name.startsWith(".")) } ?: 0
-                directories.add(
+            }
+            .distinctBy { it.path }
+    }
+
+    fun primaryRootOrNull(): File? = accessibleRoots().firstOrNull()
+
+    fun loadCachedIndexEntries(userStates: Map<String, DeviceFileUserState> = emptyMap()): List<FileEntry> {
+        val payload = readIndexPayload() ?: return emptyList()
+        if (payload.records.isEmpty()) return emptyList()
+        val seen = HashSet<String>(payload.records.size)
+        return payload.records.mapNotNull { rec ->
+            if (!seen.add(rec.canonicalPath)) return@mapNotNull null
+            recordToEntry(rec, userStates[rec.canonicalPath])
+        }
+    }
+
+    suspend fun scanAllAccessible(
+        userStates: Map<String, DeviceFileUserState> = emptyMap(),
+        onProgress: (DeviceScanProgress) -> Unit = {}
+    ): DeviceScanOutput = withContext(Dispatchers.IO) {
+        val prevPayload = readIndexPayload()
+        val prevMap = prevPayload?.records?.associateBy { it.canonicalPath }.orEmpty()
+        val isIncremental = prevMap.isNotEmpty()
+
+        val roots = accessibleRoots()
+        val visitedDirs = HashSet<String>()
+        val queue = ArrayDeque<Pair<File, Int>>()
+        roots.forEach { queue.addLast(it to 0) }
+
+        val discoveredMap = LinkedHashMap<String, DiscoveredFileRecord>()
+        var scannedDirs = 0
+        var skippedRestricted = 0
+        var unreadableFiles = 0
+        var reusedCount = 0
+        var addedOrModifiedCount = 0
+        var lastEmitMs = 0L
+
+        fun emitProgress(currentDir: String, force: Boolean = false) {
+            val now = System.currentTimeMillis()
+            if (force || now - lastEmitMs >= PROGRESS_EMIT_INTERVAL_MS) {
+                lastEmitMs = now
+                onProgress(
+                    DeviceScanProgress(
+                        isScanning = true,
+                        scannedDirectories = scannedDirs,
+                        discoveredFilesCount = discoveredMap.size,
+                        skippedRestrictedCount = skippedRestricted,
+                        unreadableFilesCount = unreadableFiles,
+                        currentDirectory = currentDir,
+                        isIncremental = isIncremental
+                    )
+                )
+            }
+        }
+
+        try {
+            emitProgress(roots.firstOrNull()?.name ?: "Storage", force = true)
+
+            while (queue.isNotEmpty()) {
+                currentCoroutineContext().ensureActive()
+                val (dir, depth) = queue.removeFirst()
+                if (depth > MAX_SCAN_DEPTH) continue
+
+                val canonicalDir = try {
+                    dir.canonicalPath
+                } catch (_: Exception) {
+                    unreadableFiles++
+                    continue
+                }
+
+                if (storage.isSystemRestrictedPath(canonicalDir)) {
+                    skippedRestricted++
+                    continue
+                }
+                if (!dir.canRead()) {
+                    unreadableFiles++
+                    continue
+                }
+                if (!visitedDirs.add(canonicalDir)) {
+                    continue
+                }
+
+                scannedDirs++
+                emitProgress(dir.name.ifBlank { canonicalDir })
+
+                val children = try {
+                    dir.listFiles()
+                } catch (_: SecurityException) {
+                    skippedRestricted++
+                    null
+                } catch (_: Exception) {
+                    unreadableFiles++
+                    null
+                }
+
+                if (children == null) continue
+
+                for (child in children) {
+                    currentCoroutineContext().ensureActive()
+                    if (child.isDirectory) {
+                        val childCanonical = try {
+                            child.canonicalPath
+                        } catch (_: Exception) {
+                            continue
+                        }
+                        if (storage.isSystemRestrictedPath(childCanonical)) {
+                            skippedRestricted++
+                        } else if (!child.canRead()) {
+                            unreadableFiles++
+                        } else if (childCanonical !in visitedDirs) {
+                            queue.addLast(child to (depth + 1))
+                        }
+                    } else if (child.isFile) {
+                        val name = child.name
+                        if (name.isBlank() || name.endsWith(".tmp")) continue
+                        if (!child.canRead()) {
+                            unreadableFiles++
+                            continue
+                        }
+                        val canonicalFile = try {
+                            child.canonicalPath
+                        } catch (_: Exception) {
+                            unreadableFiles++
+                            continue
+                        }
+                        if (storage.isSystemRestrictedPath(canonicalFile)) {
+                            skippedRestricted++
+                            continue
+                        }
+                        if (discoveredMap.containsKey(canonicalFile)) continue
+
+                        val size = try {
+                            child.length().coerceAtLeast(0L)
+                        } catch (_: Exception) {
+                            0L
+                        }
+                        val modified = try {
+                            child.lastModified().coerceAtLeast(0L)
+                        } catch (_: Exception) {
+                            0L
+                        }
+
+                        val cached = prevMap[canonicalFile]
+                        val record = if (cached != null &&
+                            cached.sizeBytes == size &&
+                            cached.modifiedAt == modified
+                        ) {
+                            reusedCount++
+                            cached
+                        } else {
+                            addedOrModifiedCount++
+                            val info = FileTypeRegistry.classify(name)
+                            DiscoveredFileRecord(
+                                canonicalPath = canonicalFile,
+                                name = name,
+                                sizeBytes = size,
+                                modifiedAt = modified,
+                                category = info.category,
+                                mimeType = info.mimeType,
+                                isInDownloads = isPathInDownloads(canonicalFile)
+                            )
+                        }
+                        discoveredMap[canonicalFile] = record
+                    }
+                }
+            }
+
+            val completedAt = System.currentTimeMillis()
+            val records = discoveredMap.values.toList()
+            val removedCount = (prevMap.keys - discoveredMap.keys).size
+
+            saveIndexPayload(DiscoveredIndexPayload(lastScanAt = completedAt, records = records))
+
+            val entries = records.map { rec ->
+                recordToEntry(rec, userStates[rec.canonicalPath])
+            }
+
+            onProgress(
+                DeviceScanProgress(
+                    isScanning = false,
+                    scannedDirectories = scannedDirs,
+                    discoveredFilesCount = entries.size,
+                    skippedRestrictedCount = skippedRestricted,
+                    unreadableFilesCount = unreadableFiles,
+                    currentDirectory = "",
+                    isIncremental = isIncremental,
+                    lastCompletedAt = completedAt
+                )
+            )
+
+            DeviceScanOutput(
+                entries = entries,
+                skippedRestrictedCount = skippedRestricted,
+                unreadableFilesCount = unreadableFiles,
+                scannedDirectories = scannedDirs,
+                isIncremental = isIncremental,
+                reusedCount = reusedCount,
+                addedOrModifiedCount = addedOrModifiedCount,
+                removedCount = removedCount,
+                completedAt = completedAt
+            )
+        } catch (ce: CancellationException) {
+            onProgress(
+                DeviceScanProgress(
+                    isScanning = false,
+                    scannedDirectories = scannedDirs,
+                    discoveredFilesCount = discoveredMap.size,
+                    skippedRestrictedCount = skippedRestricted,
+                    unreadableFilesCount = unreadableFiles,
+                    cancelled = true
+                )
+            )
+            throw ce
+        }
+    }
+
+    suspend fun listDirectory(
+        dir: File,
+        sortField: SortField = SortField.NAME,
+        sortDirection: SortDirection = SortDirection.ASC,
+        userStates: Map<String, DeviceFileUserState> = emptyMap()
+    ): DeviceDirectoryListing = withContext(Dispatchers.IO) {
+        val canonicalDir = try {
+            dir.canonicalPath
+        } catch (_: Exception) {
+            return@withContext DeviceDirectoryListing(
+                directory = dir,
+                nodes = emptyList(),
+                errorMessage = "Folder path could not be resolved."
+            )
+        }
+        if (storage.isSystemRestrictedPath(canonicalDir)) {
+            return@withContext DeviceDirectoryListing(
+                directory = dir,
+                nodes = emptyList(),
+                isRestricted = true,
+                errorMessage = "Protected by Android scoped storage restrictions."
+            )
+        }
+        if (!dir.exists() || !dir.isDirectory) {
+            return@withContext DeviceDirectoryListing(
+                directory = dir,
+                nodes = emptyList(),
+                errorMessage = "Folder does not exist."
+            )
+        }
+        if (!dir.canRead()) {
+            return@withContext DeviceDirectoryListing(
+                directory = dir,
+                nodes = emptyList(),
+                isRestricted = true,
+                errorMessage = "Read access denied for this folder."
+            )
+        }
+
+        val rawChildren = try {
+            dir.listFiles()
+        } catch (_: SecurityException) {
+            return@withContext DeviceDirectoryListing(
+                directory = dir,
+                nodes = emptyList(),
+                isRestricted = true,
+                errorMessage = "Android security policy blocks listing this directory."
+            )
+        } catch (e: Exception) {
+            return@withContext DeviceDirectoryListing(
+                directory = dir,
+                nodes = emptyList(),
+                errorMessage = e.message ?: "Failed to read directory."
+            )
+        } ?: return@withContext DeviceDirectoryListing(
+            directory = dir,
+            nodes = emptyList(),
+            isRestricted = true,
+            errorMessage = "Folder could not be listed."
+        )
+
+        val dirNodes = mutableListOf<DeviceDirectoryNode>()
+        val fileEntries = mutableListOf<FileEntry>()
+        val fileMap = HashMap<String, DeviceDirectoryNode>()
+
+        for (child in rawChildren) {
+            currentCoroutineContext().ensureActive()
+            val name = child.name
+            if (name.isBlank()) continue
+            val canonical = try {
+                child.canonicalPath
+            } catch (_: Exception) {
+                continue
+            }
+            if (child.isDirectory) {
+                val restricted = storage.isSystemRestrictedPath(canonical) || !child.canRead()
+                val childCount = if (restricted) null else try {
+                    child.list()?.size
+                } catch (_: Exception) {
+                    null
+                }
+                dirNodes.add(
                     DeviceDirectoryNode(
-                        path = child.absolutePath,
-                        name = child.name,
-                        childFileCount = fileCount,
-                        childDirCount = dirCount,
+                        path = canonical,
+                        name = name,
+                        isDirectory = true,
+                        sizeBytes = 0L,
                         modifiedAt = child.lastModified().coerceAtLeast(0L),
-                        isProtected = blocked,
-                        isReadable = !blocked && child.canRead()
+                        childCount = childCount,
+                        entry = null,
+                        isRestricted = restricted,
+                        isReadable = !restricted,
+                        isWritable = !restricted && child.canWrite()
                     )
                 )
             } else if (child.isFile) {
-                rawFiles.add(child)
+                val info = FileTypeRegistry.classify(name)
+                val size = child.length().coerceAtLeast(0L)
+                val mod = child.lastModified().coerceAtLeast(0L)
+                val rec = DiscoveredFileRecord(
+                    canonicalPath = canonical,
+                    name = name,
+                    sizeBytes = size,
+                    modifiedAt = mod,
+                    category = info.category,
+                    mimeType = info.mimeType,
+                    isInDownloads = isPathInDownloads(canonical)
+                )
+                val entry = recordToEntry(rec, userStates[canonical])
+                fileEntries.add(entry)
+                fileMap[canonical] = DeviceDirectoryNode(
+                    path = canonical,
+                    name = name,
+                    isDirectory = false,
+                    sizeBytes = size,
+                    modifiedAt = mod,
+                    entry = entry,
+                    isRestricted = false,
+                    isReadable = child.canRead(),
+                    isWritable = child.canWrite()
+                )
             }
         }
 
-        val metaByPath = index.queryMetaForPaths(rawFiles.map { it.absolutePath })
-        val isDownloadDir = isDownloadsPath(dir.absolutePath)
-        val entries = rawFiles.map { f ->
-            val path = f.absolutePath
-            val typeInfo = FileTypeRegistry.classify(f.name)
-            val mod = f.lastModified().coerceAtLeast(0L)
-            val meta = metaByPath[path]
-            FileEntry(
-                id = DeviceFileIndex.deterministicIdForPath(path),
-                name = f.name,
-                storedName = "",
-                category = typeInfo.category,
-                mimeType = typeInfo.mimeType,
-                sizeBytes = f.length().coerceAtLeast(0L),
-                durationMs = 0L,
-                folderId = ROOT_FOLDER_ID,
-                favorite = meta?.favorite ?: false,
-                lastOpenedAt = meta?.lastOpenedAt,
-                resumeMs = meta?.resumeMs ?: 0L,
-                addedAt = mod,
-                createdAt = mod,
-                modifiedAt = mod,
-                contentHash = meta?.contentHash,
-                lastPdfPage = meta?.lastPdfPage ?: 0,
-                pdfBookmarks = meta?.pdfBookmarks ?: emptyList(),
-                externalPath = path,
-                isDownload = isDownloadDir
-            )
+        val sortedDirs = when (sortField) {
+            SortField.DATE_MODIFIED -> dirNodes.sortedBy { it.modifiedAt }
+            else -> dirNodes.sortedBy { it.name.lowercase(Locale.ROOT) }
+        }.let { if (sortDirection == SortDirection.DESC && sortField == SortField.DATE_MODIFIED) it.reversed() else it }
+
+        val sortedFiles = sortFileEntries(fileEntries, sortField, sortDirection).mapNotNull { entry ->
+            entry.deviceFilePath?.let { fileMap[it] }
         }
 
-        return DirectoryListingResult(
-            currentPath = dir.absolutePath,
-            isProtectedBlocked = false,
-            directories = directories.sortedBy { it.name.lowercase(Locale.ROOT) },
-            files = entries
+        DeviceDirectoryListing(
+            directory = dir,
+            nodes = sortedDirs + sortedFiles
         )
     }
 
-    fun startWatching(onStorageChanged: () -> Unit) {
-        if (contentObserver != null) return
-        val observer = object : ContentObserver(mainHandler) {
-            override fun onChange(selfChange: Boolean, uri: Uri?) {
-                scheduleDebouncedCallback(onStorageChanged)
+    suspend fun createFolder(parentDir: File, name: String): File = withContext(Dispatchers.IO) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty() || trimmed.contains('/') || trimmed.contains('\\') || trimmed == "." || trimmed == "..") {
+            throw IllegalArgumentException("Enter a valid folder name.")
+        }
+        val parentCanonical = parentDir.canonicalPath
+        if (storage.isSystemRestrictedPath(parentCanonical)) {
+            throw SecurityException("Cannot create folders inside protected Android system directories.")
+        }
+        if (!parentDir.exists() || !parentDir.canWrite()) {
+            throw SecurityException("Write permission is required for this folder.")
+        }
+        val target = File(parentDir, trimmed)
+        val targetCanonical = target.canonicalPath
+        if (!targetCanonical.startsWith("$parentCanonical${File.separator}")) {
+            throw SecurityException("Invalid target folder path.")
+        }
+        if (target.exists()) {
+            throw IllegalArgumentException("A file or folder named \"$trimmed\" already exists.")
+        }
+        if (!target.mkdir()) {
+            throw IllegalStateException("Could not create folder \"$trimmed\".")
+        }
+        target
+    }
+
+    suspend fun renameFileOrDir(target: File, newName: String): File = withContext(Dispatchers.IO) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty() || trimmed.contains('/') || trimmed.contains('\\') || trimmed == "." || trimmed == "..") {
+            throw IllegalArgumentException("Enter a valid name.")
+        }
+        val parent = target.parentFile ?: throw IllegalStateException("Item has no parent directory.")
+        val targetCanonical = target.canonicalPath
+        if (storage.isSystemRestrictedPath(targetCanonical)) {
+            throw SecurityException("Protected Android system items cannot be modified.")
+        }
+        val resolvedName = if (target.isFile) {
+            val ext = target.name.substringAfterLast('.', "")
+            if (ext.isNotEmpty() && !trimmed.lowercase(Locale.ROOT).endsWith(".${ext.lowercase(Locale.ROOT)}")) {
+                "$trimmed.$ext"
+            } else {
+                trimmed
+            }
+        } else {
+            trimmed
+        }
+        val dest = File(parent, resolvedName)
+        if (dest.exists() && !dest.canonicalPath.equals(targetCanonical, ignoreCase = false)) {
+            throw IllegalArgumentException("An item named \"$resolvedName\" already exists here.")
+        }
+        if (!target.renameTo(dest)) {
+            throw IllegalStateException("Android denied renaming \"${target.name}\".")
+        }
+        File(dest.canonicalPath)
+    }
+
+    suspend fun copyFiles(sources: List<File>, destDir: File): FileOperationBatchResult = withContext(Dispatchers.IO) {
+        val destCanonical = destDir.canonicalPath
+        if (storage.isSystemRestrictedPath(destCanonical) || !destDir.exists() || !destDir.isDirectory || !destDir.canWrite()) {
+            return@withContext FileOperationBatchResult(0, listOf("Destination folder is not writable."))
+        }
+        var succeeded = 0
+        val errors = mutableListOf<String>()
+        for (src in sources) {
+            currentCoroutineContext().ensureActive()
+            try {
+                val srcCanonical = src.canonicalPath
+                if (storage.isSystemRestrictedPath(srcCanonical) || !src.exists() || !src.canRead()) {
+                    errors.add("${src.name}: access denied or missing")
+                    continue
+                }
+                if (src.isDirectory && (destCanonical == srcCanonical || destCanonical.startsWith("$srcCanonical${File.separator}"))) {
+                    errors.add("${src.name}: cannot copy folder into itself")
+                    continue
+                }
+                val destName = availableChildName(destDir, src.name)
+                val destTarget = File(destDir, destName)
+                if (src.isDirectory) {
+                    copyDirectoryRecursive(src, destTarget)
+                } else {
+                    copySingleFileStream(src, destTarget)
+                }
+                succeeded++
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                errors.add("${src.name}: ${e.message ?: "copy failed"}")
             }
         }
+        FileOperationBatchResult(succeeded, errors)
+    }
+
+    suspend fun moveFiles(sources: List<File>, destDir: File): FileOperationBatchResult = withContext(Dispatchers.IO) {
+        val destCanonical = destDir.canonicalPath
+        if (storage.isSystemRestrictedPath(destCanonical) || !destDir.exists() || !destDir.isDirectory || !destDir.canWrite()) {
+            return@withContext FileOperationBatchResult(0, listOf("Destination folder is not writable."))
+        }
+        var succeeded = 0
+        val errors = mutableListOf<String>()
+        for (src in sources) {
+            currentCoroutineContext().ensureActive()
+            try {
+                val srcCanonical = src.canonicalPath
+                if (storage.isSystemRestrictedPath(srcCanonical) || !src.exists()) {
+                    errors.add("${src.name}: unavailable")
+                    continue
+                }
+                if (src.parentFile?.canonicalPath == destCanonical) {
+                    succeeded++
+                    continue
+                }
+                if (src.isDirectory && (destCanonical == srcCanonical || destCanonical.startsWith("$srcCanonical${File.separator}"))) {
+                    errors.add("${src.name}: cannot move folder into itself")
+                    continue
+                }
+                val destName = availableChildName(destDir, src.name)
+                val destTarget = File(destDir, destName)
+                if (src.renameTo(destTarget)) {
+                    succeeded++
+                    continue
+                }
+                if (src.isDirectory) {
+                    copyDirectoryRecursive(src, destTarget)
+                    if (!src.deleteRecursively()) {
+                        errors.add("${src.name}: copied, but original could not be deleted")
+                        continue
+                    }
+                } else {
+                    val expectedSize = src.length()
+                    copySingleFileStream(src, destTarget)
+                    if (destTarget.length() != expectedSize) {
+                        destTarget.delete()
+                        errors.add("${src.name}: verification failed after copy")
+                        continue
+                    }
+                    if (!src.delete()) {
+                        destTarget.delete()
+                        errors.add("${src.name}: could not remove original file")
+                        continue
+                    }
+                }
+                succeeded++
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                errors.add("${src.name}: ${e.message ?: "move failed"}")
+            }
+        }
+        FileOperationBatchResult(succeeded, errors)
+    }
+
+    suspend fun deleteFiles(targets: List<File>): FileOperationBatchResult = withContext(Dispatchers.IO) {
+        var succeeded = 0
+        val errors = mutableListOf<String>()
+        for (target in targets) {
+            currentCoroutineContext().ensureActive()
+            try {
+                val canonical = target.canonicalPath
+                if (storage.isSystemRestrictedPath(canonical)) {
+                    errors.add("${target.name}: protected by Android")
+                    continue
+                }
+                val deleted = if (target.isDirectory) target.deleteRecursively() else target.delete()
+                if (deleted) {
+                    succeeded++
+                } else {
+                    errors.add("${target.name}: deletion denied or file is in use")
+                }
+            } catch (e: Exception) {
+                errors.add("${target.name}: ${e.message ?: "delete failed"}")
+            }
+        }
+        FileOperationBatchResult(succeeded, errors)
+    }
+
+    private fun copySingleFileStream(src: File, dest: File) {
+        val temp = File(dest.parentFile, ".${dest.name}.tmp")
         try {
-            context.contentResolver.registerContentObserver(
-                MediaStore.Files.getContentUri("external"),
-                true,
-                observer
-            )
-            contentObserver = observer
+            FileInputStream(src).use { input ->
+                FileOutputStream(temp).use { output ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        output.write(buf, 0, read)
+                    }
+                    output.fd.sync()
+                }
+            }
+            if (dest.exists()) dest.delete()
+            if (!temp.renameTo(dest)) {
+                temp.copyTo(dest, overwrite = true)
+                temp.delete()
+            }
+        } catch (e: Exception) {
+            temp.delete()
+            throw e
+        }
+    }
+
+    private fun copyDirectoryRecursive(srcDir: File, destDir: File) {
+        if (!destDir.exists() && !destDir.mkdirs()) {
+            throw IllegalStateException("Cannot create destination folder ${destDir.name}.")
+        }
+        val children = srcDir.listFiles() ?: return
+        for (child in children) {
+            val childCanonical = child.canonicalPath
+            if (storage.isSystemRestrictedPath(childCanonical) || !child.canRead()) continue
+            val childDest = File(destDir, child.name)
+            if (child.isDirectory) {
+                copyDirectoryRecursive(child, childDest)
+            } else if (child.isFile) {
+                copySingleFileStream(child, childDest)
+            }
+        }
+    }
+
+    private fun availableChildName(dir: File, desired: String): String {
+        val existing = dir.list()?.map { it.lowercase(Locale.ROOT) }?.toHashSet() ?: emptySet()
+        if (desired.lowercase(Locale.ROOT) !in existing) return desired
+        val dot = desired.lastIndexOf('.')
+        val base = if (dot > 0) desired.substring(0, dot) else desired
+        val ext = if (dot > 0) desired.substring(dot) else ""
+        var suffix = 2
+        while (true) {
+            val candidate = "$base ($suffix)$ext"
+            if (candidate.lowercase(Locale.ROOT) !in existing) return candidate
+            suffix++
+        }
+    }
+
+    fun recordToEntry(
+        rec: DiscoveredFileRecord,
+        userState: DeviceFileUserState?
+    ): FileEntry {
+        val id = "$DEVICE_ID_PREFIX${rec.canonicalPath.hashCode().toUInt().toString(16)}_${rec.name.hashCode().toUInt().toString(16)}"
+        return FileEntry(
+            id = id,
+            name = rec.name,
+            storedName = "",
+            category = rec.category,
+            mimeType = rec.mimeType,
+            sizeBytes = rec.sizeBytes,
+            durationMs = userState?.durationMs ?: 0L,
+            folderId = DEVICE_FOLDER_ID,
+            favorite = userState?.favorite ?: false,
+            lastOpenedAt = userState?.lastOpenedAt,
+            resumeMs = userState?.resumeMs ?: 0L,
+            addedAt = rec.modifiedAt,
+            createdAt = rec.modifiedAt,
+            modifiedAt = rec.modifiedAt,
+            contentHash = userState?.contentHash,
+            lastPdfPage = userState?.lastPdfPage ?: 0,
+            pdfBookmarks = userState?.pdfBookmarks ?: emptyList(),
+            deviceFilePath = rec.canonicalPath,
+            isInDownloads = rec.isInDownloads
+        )
+    }
+
+    private fun isPathInDownloads(canonicalPath: String): Boolean {
+        val lower = canonicalPath.replace('\\', '/').lowercase(Locale.ROOT)
+        return lower.contains("/download/") || lower.contains("/downloads/")
+    }
+
+    private fun readIndexPayload(): DiscoveredIndexPayload? {
+        return try {
+            if (!indexCacheFile.exists()) return null
+            json.decodeFromString<DiscoveredIndexPayload>(indexCacheFile.readText())
         } catch (_: Exception) {
-            // ContentObserver registration may be restricted in constrained test environments
+            null
         }
     }
 
-    fun stopWatching() {
-        debounceRunnable?.let { mainHandler.removeCallbacks(it) }
-        debounceRunnable = null
-        contentObserver?.let { obs ->
-            runCatching { context.contentResolver.unregisterContentObserver(obs) }
+    private fun saveIndexPayload(payload: DiscoveredIndexPayload) {
+        try {
+            val tmp = File(context.filesDir, "$INDEX_FILE_NAME.tmp")
+            tmp.writeText(json.encodeToString(payload))
+            if (indexCacheFile.exists()) indexCacheFile.delete()
+            if (!tmp.renameTo(indexCacheFile)) {
+                tmp.copyTo(indexCacheFile, overwrite = true)
+                tmp.delete()
+            }
+        } catch (_: Exception) {
         }
-        contentObserver = null
     }
 
-    private fun scheduleDebouncedCallback(onStorageChanged: () -> Unit) {
-        debounceRunnable?.let { mainHandler.removeCallbacks(it) }
-        val r = Runnable { onStorageChanged() }
-        debounceRunnable = r
-        mainHandler.postDelayed(r, OBSERVER_DEBOUNCE_MS)
+    fun replacePathInIndex(oldPath: String, newFile: File) {
+        val prev = readIndexPayload() ?: return
+        val newCanonical = try {
+            newFile.canonicalPath
+        } catch (_: Exception) {
+            return
+        }
+        val info = FileTypeRegistry.classify(newFile.name)
+        val newRecord = DiscoveredFileRecord(
+            canonicalPath = newCanonical,
+            name = newFile.name,
+            sizeBytes = newFile.length().coerceAtLeast(0L),
+            modifiedAt = newFile.lastModified().coerceAtLeast(0L),
+            category = info.category,
+            mimeType = info.mimeType,
+            isInDownloads = isPathInDownloads(newCanonical)
+        )
+        val updated = prev.records.filterNot { it.canonicalPath == oldPath || it.canonicalPath == newCanonical } + newRecord
+        saveIndexPayload(prev.copy(records = updated))
+    }
+
+    fun removePathsFromIndex(paths: Set<String>) {
+        if (paths.isEmpty()) return
+        val prev = readIndexPayload() ?: return
+        val updated = prev.records.filterNot { it.canonicalPath in paths }
+        if (updated.size != prev.records.size) {
+            saveIndexPayload(prev.copy(records = updated))
+        }
+    }
+
+    fun clearIndexCache() {
+        try {
+            indexCacheFile.delete()
+        } catch (_: Exception) {
+        }
     }
 
     companion object {
-        private const val BATCH_SIZE = 250
-        private const val OBSERVER_DEBOUNCE_MS = 1800L
+        const val DEVICE_FOLDER_ID = "device-shared-root"
+        const val DEVICE_ID_PREFIX = "dev_"
+        private const val INDEX_FILE_NAME = "pd_device_index_v1.json"
+        private const val MAX_SCAN_DEPTH = 48
+        private const val PROGRESS_EMIT_INTERVAL_MS = 160L
 
-        private val PROTECTED_ANDROID_SUBPATHS = listOf(
-            "/Android/data",
-            "/Android/obb",
-            "/Android/sandbox"
-        )
-
-        private val BLOCKED_SYSTEM_PREFIXES = listOf(
-            "/data/data",
-            "/data/user",
-            "/data/user_de",
-            "/system",
-            "/proc",
-            "/sys",
-            "/dev",
-            "/apex",
-            "/vendor"
-        )
-
-        fun defaultStorageRoots(context: Context): List<File> {
-            val roots = mutableListOf<File>()
+        fun defaultSharedRoots(context: Context): List<File> {
+            val roots = linkedSetOf<File>()
             try {
                 @Suppress("DEPRECATION")
                 val primary = Environment.getExternalStorageDirectory()
-                if (primary != null && primary.exists()) {
+                if (primary != null && primary.exists() && primary.canRead()) {
                     roots.add(primary)
                 }
-            } catch (_: Throwable) {
+            } catch (_: Exception) {
             }
-            try {
-                val sm = context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
-                if (sm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    sm.storageVolumes.forEach { vol ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                try {
+                    val sm = context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+                    sm?.storageVolumes?.forEach { vol ->
                         val dir = vol.directory
-                        if (dir != null && dir.exists()) {
+                        if (dir != null && dir.exists() && dir.canRead()) {
                             roots.add(dir)
                         }
                     }
+                } catch (_: Exception) {
                 }
-            } catch (_: Throwable) {
             }
-            return roots.distinctBy { file -> runCatching { file.canonicalPath }.getOrElse { file.absolutePath } }
-        }
-
-        fun isDownloadsPath(path: String): Boolean {
-            val normalized = path.replace('\\', '/').lowercase(Locale.ROOT)
-            return normalized.endsWith("/download") ||
-                normalized.endsWith("/downloads") ||
-                normalized.contains("/download/") ||
-                normalized.contains("/downloads/")
-        }
-
-        fun isProtectedPath(canonicalPath: String, appPrivatePrefixes: List<String> = emptyList()): Boolean {
-            val normalized = canonicalPath.replace('\\', '/')
-            for (priv in appPrivatePrefixes) {
-                if (normalized == priv || normalized.startsWith("$priv/")) return true
-            }
-            for (blocked in BLOCKED_SYSTEM_PREFIXES) {
-                if (normalized == blocked || normalized.startsWith("$blocked/")) return true
-            }
-            for (androidSub in PROTECTED_ANDROID_SUBPATHS) {
-                if (normalized.endsWith(androidSub) || normalized.contains("$androidSub/")) return true
-            }
-            return false
-        }
-
-        private fun shouldSkipSystemOrCacheDir(name: String): Boolean {
-            return name == ".thumbnails" ||
-                name == ".Trash" ||
-                name == ".trash" ||
-                name == ".trashed" ||
-                name == "lost+found"
+            return roots.toList()
         }
     }
 }

@@ -434,10 +434,10 @@ fun DetailsBottomSheet(
                 )
             }
             Text(
-                text = if (item.isLinkedExternal) {
-                    "Linked via Android Storage Access Framework (original file stays in place)."
-                } else {
-                    "Stored inside PD PLAYER's private library."
+                text = when {
+                    item.isDeviceFile -> "Device shared storage: ${item.deviceFilePath}"
+                    item.isLinkedExternal -> "Linked via Android Storage Access Framework (original file stays in place)."
+                    else -> "Stored inside PD PLAYER's private library."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -476,14 +476,26 @@ fun FileEntryDetailsSheet(
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
-                text = "${entry.category.label} · ${typeInfo.viewerCapability.label}",
+                text = "${FileTypeRegistry.detailedTypeLabel(entry)} · ${typeInfo.viewerCapability.label}" +
+                    if (entry.isInDownloads) " · Downloads" else "",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
             DetailLine("Size", "${formatBytes(entry.sizeBytes)} (${entry.sizeBytes} bytes)")
             DetailLine("MIME type", entry.mimeType)
-            DetailLine("Location", if (entry.isLinkedExternal) "Linked SAF ($folderPathLabel)" else "App Library / $folderPathLabel")
+            DetailLine(
+                "Location",
+                when {
+                    entry.isDeviceFile -> entry.deviceFilePath ?: "Device shared storage"
+                    entry.isLinkedExternal -> "Linked SAF ($folderPathLabel)"
+                    else -> "App Library / $folderPathLabel"
+                }
+            )
+            if (entry.isDeviceFile) {
+                val pathFile = entry.deviceFilePath?.let { java.io.File(it) }
+                DetailLine("Access", if (pathFile?.canWrite() == true) "Read / Write" else "Read-only")
+            }
             DetailLine("Modified", formatDateTime(entry.modifiedAt.takeIf { it > 0L } ?: entry.addedAt))
             DetailLine("Created / Added", formatDateTime(entry.createdAt.takeIf { it > 0L } ?: entry.addedAt))
             if (entry.durationMs > 0L) {

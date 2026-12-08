@@ -67,24 +67,27 @@ fun HomeScreen(
     onOpenMedia: (List<MediaItem>, Int) -> Unit,
     onToggleFavorite: (String) -> Unit,
     thumbnailLoader: (suspend (MediaItem) -> Bitmap?)? = null,
+    onRequestStoragePermission: (() -> Unit)? = null,
+    onDismissStorageBanner: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
 
-    val recent = remember(state.items) { state.recentlyPlayed.take(4) }
-    val favorites = remember(state.items) { state.favorites.take(4) }
-    val added = remember(state.items) { state.recentlyAdded.take(5) }
+    val recent = remember(state.items, state.discoveredFiles) { state.recentlyPlayed.take(4) }
+    val favorites = remember(state.items, state.discoveredFiles) { state.favorites.take(4) }
+    val added = remember(state.items, state.discoveredFiles) { state.recentlyAdded.take(5) }
 
-    val searchMatches = remember(state.items, query) {
+    val searchMatches = remember(state.items, state.discoveredFiles, query) {
         if (query.isBlank()) {
             emptyList()
         } else {
-            state.items.filter { item ->
+            state.allMediaItems.filter { item ->
                 item.name.contains(query, ignoreCase = true) ||
                     (item.title?.contains(query, ignoreCase = true) == true) ||
                     (item.artist?.contains(query, ignoreCase = true) == true) ||
-                    (item.album?.contains(query, ignoreCase = true) == true)
+                    (item.album?.contains(query, ignoreCase = true) == true) ||
+                    (item.deviceFilePath?.contains(query, ignoreCase = true) == true)
             }.sortedBy { it.displayTitle.lowercase() }
         }
     }
@@ -162,7 +165,7 @@ fun HomeScreen(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (state.items.isNotEmpty() || searching) {
+                if (state.allMediaItems.isNotEmpty() || searching) {
                     IconButton(
                         onClick = {
                             searching = !searching
@@ -305,6 +308,20 @@ fun HomeScreen(
                         }
                     }
 
+                    if (onRequestStoragePermission != null &&
+                        state.storagePermissionStatus != com.example.data.StoragePermissionStatus.GRANTED &&
+                        !state.storageBannerDismissed
+                    ) {
+                        item {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            com.example.ui.components.StoragePermissionCard(
+                                status = state.storagePermissionStatus,
+                                onRequestPermission = onRequestStoragePermission,
+                                onDismiss = onDismissStorageBanner
+                            )
+                        }
+                    }
+
                     if (recent.isNotEmpty()) {
                         item {
                             Spacer(modifier = Modifier.height(16.dp))
@@ -367,7 +384,7 @@ fun HomeScreen(
 
                     item {
                         androidx.compose.animation.AnimatedVisibility(
-                            visible = state.items.isEmpty(),
+                            visible = state.allMediaItems.isEmpty(),
                             enter = expandVertically() + fadeIn(),
                             exit = shrinkVertically() + fadeOut()
                         ) {

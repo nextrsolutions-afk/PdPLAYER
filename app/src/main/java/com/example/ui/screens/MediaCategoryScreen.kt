@@ -88,17 +88,19 @@ fun MediaCategoryScreen(
 
     val title = if (kind == MediaKind.VIDEO) "Videos" else "Music"
 
-    val items = remember(state.items, kind, query, sort, activeFilter) {
+    val items = remember(state.items, state.discoveredFiles, kind, query, sort, activeFilter) {
         val filtered = state.itemsFor(kind = kind).filter { item ->
             val matchesQuery = query.isBlank() ||
                 item.name.contains(query, ignoreCase = true) ||
                 (item.title?.contains(query, ignoreCase = true) == true) ||
-                (item.artist?.contains(query, ignoreCase = true) == true)
+                (item.artist?.contains(query, ignoreCase = true) == true) ||
+                (item.deviceFilePath?.contains(query, ignoreCase = true) == true)
             val matchesFilter = when (activeFilter) {
                 MediaFilter.ALL -> true
                 MediaFilter.FAVORITES -> item.favorite
                 MediaFilter.RECENT -> item.lastPlayedAt != null
-                MediaFilter.LOCAL -> !item.isLinkedExternal
+                MediaFilter.LOCAL -> !item.isLinkedExternal && !item.isDeviceFile
+                MediaFilter.DEVICE -> item.isDeviceFile
                 MediaFilter.EXTERNAL -> item.isLinkedExternal
             }
             matchesQuery && matchesFilter

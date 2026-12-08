@@ -54,13 +54,13 @@ data class MediaItem(
     val mimeType: String? = null,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
-    val externalPath: String? = null
+    val deviceFilePath: String? = null
 ) {
     val isLinkedExternal: Boolean
         get() = !externalUri.isNullOrBlank()
 
     val isDeviceFile: Boolean
-        get() = !externalPath.isNullOrBlank()
+        get() = !deviceFilePath.isNullOrBlank()
 
     val displayTitle: String
         get() = title?.takeIf { it.isNotBlank() } ?: name
@@ -124,6 +124,7 @@ enum class MediaFilter(val label: String) {
     FAVORITES("Favorites"),
     RECENT("Played"),
     LOCAL("In-app"),
+    DEVICE("Device"),
     EXTERNAL("Linked")
 }
 
@@ -178,7 +179,6 @@ data class UserPreferences(
     val skipDuplicatesOnImport: Boolean = true,
     val autoSyncLinkedFolders: Boolean = false,
     val confirmBeforeDelete: Boolean = true,
-    val autoWatchStorageChanges: Boolean = true,
     val subtitleSize: SubtitleSize = SubtitleSize.MEDIUM,
     val subtitlePosition: SubtitlePosition = SubtitlePosition.BOTTOM,
     val subtitleStyle: SubtitleStyle = SubtitleStyle.BOX

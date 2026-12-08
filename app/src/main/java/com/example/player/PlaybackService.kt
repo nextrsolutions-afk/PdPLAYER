@@ -36,13 +36,15 @@ class PlaybackService : MediaSessionService() {
                 } else {
                     C.AUDIO_CONTENT_TYPE_MUSIC
                 }
-                player.setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setContentType(contentType)
-                        .setUsage(C.USAGE_MEDIA)
-                        .build(),
-                    true
-                )
+                if (player.audioAttributes.contentType != contentType) {
+                    player.setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setContentType(contentType)
+                            .setUsage(C.USAGE_MEDIA)
+                            .build(),
+                        true
+                    )
+                }
             }
         })
 

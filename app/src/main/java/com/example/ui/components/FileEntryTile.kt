@@ -247,6 +247,8 @@ fun FileEntryListTile(
                 }
                 if (entry.isLinkedExternal) {
                     append(" · Linked")
+                } else if (entry.isDeviceFile) {
+                    append(if (entry.isInDownloads) " · Downloads" else " · Device")
                 }
             }
             Text(
@@ -288,12 +290,13 @@ fun FileEntryListTile(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 ) {
                     FileTileAction.entries.forEach { action ->
-                        if (action == FileTileAction.DUPLICATE && entry.isLinkedExternal) return@forEach
+                        if (action == FileTileAction.DUPLICATE && (entry.isLinkedExternal || entry.isDeviceFile)) return@forEach
                         if (action == FileTileAction.ADD_TO_PLAYLIST && entry.mediaKindOrNull == null) return@forEach
-                        val label = if (action == FileTileAction.DELETE && entry.isLinkedExternal) {
-                            "Unlink / Remove"
-                        } else {
-                            action.label
+                        val label = when {
+                            action == FileTileAction.DELETE && entry.isLinkedExternal -> "Unlink / Remove"
+                            action == FileTileAction.DELETE && entry.isDeviceFile -> "Delete permanently"
+                            action == FileTileAction.COPY && entry.isDeviceFile -> "Copy to App Library"
+                            else -> action.label
                         }
                         DropdownMenuItem(
                             text = {
@@ -402,12 +405,18 @@ fun FileEntryGridTile(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                     ) {
                         FileTileAction.entries.forEach { action ->
-                            if (action == FileTileAction.DUPLICATE && entry.isLinkedExternal) return@forEach
+                            if (action == FileTileAction.DUPLICATE && (entry.isLinkedExternal || entry.isDeviceFile)) return@forEach
                             if (action == FileTileAction.ADD_TO_PLAYLIST && entry.mediaKindOrNull == null) return@forEach
+                            val label = when {
+                                action == FileTileAction.DELETE && entry.isLinkedExternal -> "Unlink / Remove"
+                                action == FileTileAction.DELETE && entry.isDeviceFile -> "Delete permanently"
+                                action == FileTileAction.COPY && entry.isDeviceFile -> "Copy to App Library"
+                                else -> action.label
+                            }
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = action.label,
+                                        text = label,
                                         color = if (action == FileTileAction.DELETE) {
                                             MaterialTheme.colorScheme.error
                                         } else {

@@ -5,9 +5,9 @@ import com.example.model.MediaItem
 
 /**
  * Extensible abstraction for media sources.
- * Local app-private files, discovered device shared storage files, and SAF external trees
- * implement this contract today; future remote providers can register additional providers
- * without changing the library database or player engine.
+ * Local app-private files and SAF external trees implement this contract today;
+ * future remote providers (such as Google Drive in a later phase) can register
+ * additional providers without changing the library database or player engine.
  */
 enum class MediaSourceType {
     LOCAL_PRIVATE,
@@ -42,10 +42,10 @@ class DeviceMediaSourceProvider(
     override val sourceType: MediaSourceType = MediaSourceType.DEVICE_SHARED_STORAGE
     override val displayName: String = "Device shared storage"
 
-    override fun owns(item: MediaItem): Boolean = !item.isLinkedExternal && item.isDeviceFile
+    override fun owns(item: MediaItem): Boolean = item.isDeviceFile
 
     override fun resolveUri(item: MediaItem): Uri? {
-        if (item.isLinkedExternal || !item.isDeviceFile) return null
+        if (!item.isDeviceFile) return null
         return storage.uriForItem(item)
     }
 }
@@ -56,10 +56,10 @@ class SafMediaSourceProvider(
     override val sourceType: MediaSourceType = MediaSourceType.ANDROID_SAF_TREE
     override val displayName: String = "External folders (SAF)"
 
-    override fun owns(item: MediaItem): Boolean = item.isLinkedExternal
+    override fun owns(item: MediaItem): Boolean = item.isLinkedExternal && !item.isDeviceFile
 
     override fun resolveUri(item: MediaItem): Uri? {
-        if (!item.isLinkedExternal) return null
+        if (!item.isLinkedExternal || item.isDeviceFile) return null
         return storage.uriForItem(item)
     }
 }
