@@ -1,0 +1,127 @@
+package com.example
+
+import android.app.PictureInPictureParams
+import android.content.res.Configuration
+import android.os.Build
+import android.os.Bundle
+import android.util.Rational
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.model.MediaKind
+import com.example.model.ROOT_FOLDER_ID
+import com.example.ui.LibraryShell
+import com.example.ui.LibraryViewModel
+import com.example.ui.theme.PdPlayerTheme
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: LibraryViewModel by viewModels()
+    private var isInPipMode by mutableStateOf(false)
+    private var pendingImportFolderId: String = ROOT_FOLDER_ID
+    private var pendingFolderCopyMode: Boolean = true
+
+    private val openFilesLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.importFiles(uris, pendingImportFolderId)
+        }
+    }
+
+    private val openTreeLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            if (pendingFolderCopyMode) {
+                viewModel.importFolderCopy(uri, pendingImportFolderId)
+            } else {
+                viewModel.linkExternalFolder(uri)
+            }
+        }
+    }
+
+    private val openSubtitleLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.loadExternalSubtitleUri(uri)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        setContent {
+            val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
+
+            PdPlayerTheme(themeMode = libraryState.themeMode) {
+                LibraryShell(
+                    viewModel = viewModel,
+                    isInPipMode = isInPipMode,
+                    onLaunchFilePicker = { folderId ->
+                        pendingImportFolderId = folderId
+                        openFilesLauncher.launch(arrayOf("video/*", "audio/*"))
+                    },
+                    onLaunchFolderCopyPicker = { folderId ->
+                        pendingImportFolderId = folderId
+                        pendingFolderCopyMode = true
+                        openTreeLauncher.launch(null)
+                    },
+                    onLaunchLinkExternalFolder = {
+                        pendingFolderCopyMode = false
+                        openTreeLauncher.launch(null)
+                    },
+                    onLaunchSubtitlePicker = {
+                        openSubtitleLauncher.launch(arrayOf("text/*", "application/x-subrip", "*/*"))
+                    },
+                    onEnterPip = { enterVideoPictureInPicture() }
+                )
+            }
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val pState = viewModel.playerState.value
+        if (pState.isOpen && pState.isPlaying && pState.currentItem?.kind == MediaKind.VIDEO) {
+            enterVideoPictureInPicture()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        viewModel.persistCurrentPosition()
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipMode = isInPictureInPictureMode
+    }
+
+    private fun enterVideoPictureInPicture() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val ratio = viewModel.playerState.value.videoAspectRatio
+        val numerator = (ratio * 100f).toInt().coerceIn(50, 239)
+        val paramsBuilder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(numerator, 100))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            paramsBuilder.setAutoEnterEnabled(true)
+        }
+        try {
+            enterPictureInPictureMode(paramsBuilder.build())
+        } catch (_: Exception) {
+            viewModel.showToast("Picture-in-Picture unavailable on this device.")
+        }
+    }
+}
