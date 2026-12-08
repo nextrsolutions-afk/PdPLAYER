@@ -7,12 +7,14 @@ import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import com.example.model.FileEntry
 import com.example.model.MediaItem
+import com.example.model.RecycleBinEntry
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.util.UUID
 
 data class ExtractedMediaMetadata(
     val durationMs: Long = 0L,
@@ -41,23 +43,6 @@ class MediaStorage(private val context: Context) {
     val recycleDir: File
         get() = File(context.filesDir, "recycle_bin").apply { if (!exists()) mkdirs() }
 
-    fun safeChildFile(baseDir: File, fileName: String): File {
-        if (!baseDir.exists()) baseDir.mkdirs()
-        val leaf = fileName
-            .replace('\\', '/')
-            .substringAfterLast('/')
-            .replace("..", "")
-            .trim()
-            .ifEmpty { "file_${System.currentTimeMillis()}" }
-        val target = File(baseDir, leaf)
-        val canonicalBase = baseDir.canonicalPath
-        val canonicalTarget = target.canonicalPath
-        require(canonicalTarget.startsWith("$canonicalBase${File.separator}")) {
-            "Resolved path escapes base directory."
-        }
-        return target
-    }
-
     fun fileFor(storedName: String): File {
         require(isSafeFileName(storedName)) { "Invalid media file name." }
         val target = File(mediaDir, storedName)
@@ -70,144 +55,83 @@ class MediaStorage(private val context: Context) {
     }
 
     fun libraryFileFor(storedName: String): File {
-        require(isSafeFileName(storedName)) { "Invalid library file name." }
+        require(isSafeFileName(storedName)) { "Invalid file name." }
         val target = File(libraryDir, storedName)
         val canonicalBase = libraryDir.canonicalPath
         val canonicalTarget = target.canonicalPath
         require(canonicalTarget.startsWith("$canonicalBase${File.separator}")) {
-            "Resolved library path escapes private library directory."
+            "Resolved file path escapes private library directory."
         }
         return target
     }
 
-    fun recycleFileFor(recycledName: String): File {
-        require(isSafeFileName(recycledName)) { "Invalid recycle bin file name." }
-        val target = File(recycleDir, recycledName)
+    fun recycleFileFor(recycledFileName: String): File {
+        require(isSafeFileName(recycledFileName)) { "Invalid recycled file name." }
+        val target = File(recycleDir, recycledFileName)
         val canonicalBase = recycleDir.canonicalPath
         val canonicalTarget = target.canonicalPath
         require(canonicalTarget.startsWith("$canonicalBase${File.separator}")) {
-            "Resolved recycle bin path escapes recycle directory."
+            "Resolved recycle path escapes recycle bin directory."
+        }
+        return target
+    }
+
+    fun safeChildFile(baseDir: File, relativePath: String): File {
+        if (!baseDir.exists()) baseDir.mkdirs()
+        val cleanLeaf = relativePath
+            .replace('\\', '/')
+            .substringAfterLast('/')
+            .trim()
+            .let { if (it.isEmpty() || it == "." || it == "..") "file_${UUID.randomUUID().toString().take(6)}" else it }
+        val target = File(baseDir, cleanLeaf)
+        val canonicalBase = baseDir.canonicalPath
+        val canonicalTarget = target.canonicalPath
+        require(canonicalTarget.startsWith("$canonicalBase${File.separator}")) {
+            "Resolved child path escapes base directory."
         }
         return target
     }
 
     fun resolveLocalFile(entry: FileEntry): File? {
-        if (entry.isLinkedExternal || !isSafeFileName(entry.storedName)) return null
-        val inLib = libraryFileFor(entry.storedName)
-        if (inLib.exists() && inLib.isFile) return inLib
-        val inMedia = fileFor(entry.storedName)
-        if (inMedia.exists() && inMedia.isFile) return inMedia
+        if (entry.isLinkedExternal || entry.storedName.isBlank() || !isSafeFileName(entry.storedName)) return null
+        val libFile = libraryFileFor(entry.storedName)
+        if (libFile.exists() && libFile.isFile) return libFile
+        val medFile = fileFor(entry.storedName)
+        if (medFile.exists() && medFile.isFile) return medFile
         return null
     }
 
-    fun resolveFileUri(entry: FileEntry): Uri? {
+    fun hasEntryFile(entry: FileEntry): Boolean {
+        return resolveLocalFile(entry) != null
+    }
+
+    fun uriForEntry(entry: FileEntry): Uri? {
         if (entry.isLinkedExternal) {
-            val uri = Uri.parse(entry.externalUri)
-            return if (isUriReadable(uri)) uri else null
+            return entry.externalUri?.let { Uri.parse(it) }
         }
         return resolveLocalFile(entry)?.let { Uri.fromFile(it) }
     }
 
     fun shareableContentUri(entry: FileEntry): Uri? {
         if (entry.isLinkedExternal) {
-            val uri = Uri.parse(entry.externalUri)
-            return if (isUriReadable(uri)) uri else null
+            return entry.externalUri?.let { Uri.parse(it) }
         }
-        val local = resolveLocalFile(entry) ?: return null
+        val file = resolveLocalFile(entry) ?: return null
         return try {
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", local)
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         } catch (_: Exception) {
-            Uri.fromFile(local)
+            null
         }
-    }
-
-    fun hasMediaFile(storedName: String): Boolean {
-        if (!isSafeFileName(storedName)) return false
-        val inLib = libraryFileFor(storedName)
-        if (inLib.exists() && inLib.isFile) return true
-        val inMedia = fileFor(storedName)
-        return inMedia.exists() && inMedia.isFile
-    }
-
-    fun hasEntryFile(storedName: String): Boolean = hasMediaFile(storedName)
-
-    fun uriForItem(item: MediaItem): Uri? {
-        if (item.isLinkedExternal) {
-            val uri = Uri.parse(item.externalUri)
-            return if (isUriReadable(uri)) uri else null
-        }
-        if (!isSafeFileName(item.storedName)) return null
-        val inLib = libraryFileFor(item.storedName)
-        if (inLib.exists() && inLib.isFile) return Uri.fromFile(inLib)
-        val inMedia = fileFor(item.storedName)
-        return if (inMedia.exists() && inMedia.isFile) Uri.fromFile(inMedia) else null
-    }
-
-    fun isUriReadable(uri: Uri): Boolean {
-        return try {
-            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    fun queryDisplayNameAndSize(uri: Uri): Pair<String, Long> {
-        var displayName: String? = null
-        var size = -1L
-        if (uri.scheme == "file") {
-            uri.path?.let { p ->
-                val f = File(p)
-                if (f.exists()) {
-                    displayName = f.name
-                    size = f.length()
-                }
-            }
-        }
-        if (displayName == null) {
-            try {
-                context.contentResolver.query(
-                    uri,
-                    arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
-                    null,
-                    null,
-                    null
-                )?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (nameIdx >= 0) displayName = cursor.getString(nameIdx)
-                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
-                    }
-                }
-            } catch (_: Exception) {
-                // Fall back to URI last path segment
-            }
-        }
-        val resolvedName = displayName?.takeIf { it.isNotBlank() }
-            ?: uri.lastPathSegment?.substringAfterLast('/')
-            ?: "media_file"
-        return resolvedName to size.coerceAtLeast(0L)
-    }
-
-    fun queryLastModified(uri: Uri): Long {
-        if (uri.scheme == "file") {
-            val p = uri.path
-            if (!p.isNullOrBlank()) {
-                val mod = File(p).lastModified()
-                if (mod > 0L) return mod
-            }
-        }
-        return System.currentTimeMillis()
     }
 
     fun computeSha256ForFile(file: File): String? {
         if (!file.exists() || !file.isFile) return null
         return try {
             val digest = MessageDigest.getInstance("SHA-256")
-            FileInputStream(file).use { stream ->
+            FileInputStream(file).use { input ->
                 val buffer = ByteArray(64 * 1024)
                 while (true) {
-                    val read = stream.read(buffer)
+                    val read = input.read(buffer)
                     if (read <= 0) break
                     digest.update(buffer, 0, read)
                 }
@@ -221,19 +145,69 @@ class MediaStorage(private val context: Context) {
     fun computeSha256ForUri(uri: Uri): String? {
         return try {
             val digest = MessageDigest.getInstance("SHA-256")
-            val stream = context.contentResolver.openInputStream(uri) ?: return null
-            stream.use { input ->
+            context.contentResolver.openInputStream(uri)?.use { input ->
                 val buffer = ByteArray(64 * 1024)
                 while (true) {
                     val read = input.read(buffer)
                     if (read <= 0) break
                     digest.update(buffer, 0, read)
                 }
-            }
+            } ?: return null
             digest.digest().joinToString("") { "%02x".format(it) }
         } catch (_: Exception) {
             null
         }
+    }
+
+    fun hasMediaFile(storedName: String): Boolean {
+        if (!isSafeFileName(storedName)) return false
+        val f = fileFor(storedName)
+        return f.exists() && f.isFile && f.length() > 0L
+    }
+
+    fun uriForItem(item: MediaItem): Uri? {
+        if (item.isLinkedExternal) {
+            val uri = Uri.parse(item.externalUri)
+            return if (isUriReadable(uri)) uri else null
+        }
+        if (!isSafeFileName(item.storedName)) return null
+        val file = fileFor(item.storedName)
+        return if (file.exists() && file.isFile) Uri.fromFile(file) else null
+    }
+
+    fun isUriReadable(uri: Uri): Boolean {
+        return try {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun queryDisplayNameAndSize(uri: Uri): Pair<String, Long> {
+        var displayName: String? = null
+        var size = -1L
+        try {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0) displayName = cursor.getString(nameIdx)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
+                }
+            }
+        } catch (_: Exception) {
+            // Fall back to URI last path segment
+        }
+        val resolvedName = displayName?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')
+            ?: "media_file"
+        return resolvedName to size.coerceAtLeast(0L)
     }
 
     fun extractMetadata(uri: Uri): ExtractedMediaMetadata {
@@ -276,25 +250,15 @@ class MediaStorage(private val context: Context) {
         }
     }
 
-    suspend fun saveFromUri(uri: Uri, storedName: String): StoredFileResult =
-        saveEntryFromUri(uri, storedName, extractMediaMeta = true, targetDir = mediaDir)
-
-    suspend fun saveEntryFromUri(
-        uri: Uri,
-        storedName: String,
-        extractMediaMeta: Boolean = true,
-        targetDir: File = libraryDir
-    ): StoredFileResult {
-        require(isSafeFileName(storedName)) { "Invalid file name." }
-        if (!targetDir.exists()) targetDir.mkdirs()
-        val target = File(targetDir, storedName)
-        val tempFile = File(targetDir, "$storedName.tmp")
+    suspend fun saveFromUri(uri: Uri, storedName: String): StoredFileResult {
+        val target = fileFor(storedName)
+        val tempFile = File(mediaDir, "$storedName.tmp")
         val digest = MessageDigest.getInstance("SHA-256")
         var totalBytes = 0L
 
         try {
             val input = context.contentResolver.openInputStream(uri)
-                ?: throw IllegalStateException("Cannot open selected file.")
+                ?: throw IllegalStateException("Cannot open selected media file.")
             input.use { stream ->
                 FileOutputStream(tempFile).use { out ->
                     val buffer = ByteArray(64 * 1024)
@@ -318,11 +282,7 @@ class MediaStorage(private val context: Context) {
                 tempFile.copyTo(target, overwrite = true)
                 tempFile.delete()
             }
-            val metadata = if (extractMediaMeta) {
-                extractMetadata(Uri.fromFile(target))
-            } else {
-                ExtractedMediaMetadata()
-            }
+            val metadata = extractMetadata(Uri.fromFile(target))
             val hash = digest.digest().joinToString("") { "%02x".format(it) }
             return StoredFileResult(
                 sizeBytes = totalBytes,
@@ -336,14 +296,29 @@ class MediaStorage(private val context: Context) {
         }
     }
 
-    fun saveBytesToLibrary(bytes: ByteArray, storedName: String): StoredFileResult {
+    fun copyMediaFile(sourceStoredName: String, targetStoredName: String): Long {
+        val source = fileFor(sourceStoredName)
+        if (!source.exists()) {
+            throw IllegalStateException("Original media file could not be read from local storage.")
+        }
+        val target = fileFor(targetStoredName)
+        FileInputStream(source).use { input ->
+            FileOutputStream(target).use { output ->
+                input.copyTo(output, bufferSize = 64 * 1024)
+            }
+        }
+        return target.length()
+    }
+
+    fun writeLibraryTextFile(storedName: String, content: String): StoredFileResult {
         val target = libraryFileFor(storedName)
         val tempFile = File(libraryDir, "$storedName.tmp")
+        val bytes = content.toByteArray(Charsets.UTF_8)
         val digest = MessageDigest.getInstance("SHA-256")
-        return try {
+        digest.update(bytes)
+        try {
             FileOutputStream(tempFile).use { out ->
                 out.write(bytes)
-                digest.update(bytes)
                 out.fd.sync()
             }
             if (target.exists()) target.delete()
@@ -352,8 +327,48 @@ class MediaStorage(private val context: Context) {
                 tempFile.delete()
             }
             val hash = digest.digest().joinToString("") { "%02x".format(it) }
-            StoredFileResult(
+            return StoredFileResult(
                 sizeBytes = bytes.size.toLong(),
+                metadata = ExtractedMediaMetadata(mimeType = "text/plain"),
+                contentHash = hash
+            )
+        } catch (e: Exception) {
+            tempFile.delete()
+            throw e
+        }
+    }
+
+    suspend fun saveLibraryFileFromUri(uri: Uri, storedName: String): StoredFileResult {
+        val target = libraryFileFor(storedName)
+        val tempFile = File(libraryDir, "$storedName.tmp")
+        val digest = MessageDigest.getInstance("SHA-256")
+        var totalBytes = 0L
+
+        try {
+            val input = context.contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException("Cannot open selected file.")
+            input.use { stream ->
+                FileOutputStream(tempFile).use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val read = stream.read(buffer)
+                        if (read <= 0) break
+                        out.write(buffer, 0, read)
+                        digest.update(buffer, 0, read)
+                        totalBytes += read
+                    }
+                    out.fd.sync()
+                }
+            }
+            if (target.exists()) target.delete()
+            if (!tempFile.renameTo(target)) {
+                tempFile.copyTo(target, overwrite = true)
+                tempFile.delete()
+            }
+            val hash = digest.digest().joinToString("") { "%02x".format(it) }
+            return StoredFileResult(
+                sizeBytes = totalBytes,
                 metadata = ExtractedMediaMetadata(),
                 contentHash = hash
             )
@@ -364,23 +379,15 @@ class MediaStorage(private val context: Context) {
         }
     }
 
-    fun copyMediaFile(sourceStoredName: String, targetStoredName: String): Long {
-        return copyEntryFile(sourceStoredName, targetStoredName)
-    }
-
-    fun copyEntryFile(sourceStoredName: String, targetStoredName: String): Long {
-        require(isSafeFileName(sourceStoredName) && isSafeFileName(targetStoredName)) {
-            "Invalid file name."
+    fun copyEntryFile(source: FileEntry, targetStoredName: String): Long {
+        val srcFile = resolveLocalFile(source)
+            ?: throw IllegalStateException("Original file could not be read from local storage.")
+        val target = if (source.mediaKindOrNull != null) {
+            fileFor(targetStoredName)
+        } else {
+            libraryFileFor(targetStoredName)
         }
-        val inLib = File(libraryDir, sourceStoredName)
-        val inMedia = File(mediaDir, sourceStoredName)
-        val source = when {
-            inLib.exists() && inLib.isFile -> inLib
-            inMedia.exists() && inMedia.isFile -> inMedia
-            else -> throw IllegalStateException("Original file could not be read from local storage.")
-        }
-        val target = if (inLib.exists()) libraryFileFor(targetStoredName) else fileFor(targetStoredName)
-        FileInputStream(source).use { input ->
+        FileInputStream(srcFile).use { input ->
             FileOutputStream(target).use { output ->
                 input.copyTo(output, bufferSize = 64 * 1024)
             }
@@ -388,56 +395,44 @@ class MediaStorage(private val context: Context) {
         return target.length()
     }
 
-    fun moveFileToRecycleBin(storedName: String, recycledName: String): Boolean {
-        if (!isSafeFileName(storedName) || !isSafeFileName(recycledName)) return false
-        val inLib = File(libraryDir, storedName)
-        val inMedia = File(mediaDir, storedName)
-        val source = when {
-            inLib.exists() && inLib.isFile -> inLib
-            inMedia.exists() && inMedia.isFile -> inMedia
-            else -> return false
+    fun moveEntryToRecycleBin(entry: FileEntry, recycledFileName: String): Boolean {
+        val srcFile = resolveLocalFile(entry) ?: return false
+        val destFile = recycleFileFor(recycledFileName)
+        if (destFile.exists()) destFile.delete()
+        if (!srcFile.renameTo(destFile)) {
+            srcFile.copyTo(destFile, overwrite = true)
+            srcFile.delete()
         }
-        val dest = recycleFileFor(recycledName)
-        if (dest.exists()) dest.delete()
-        if (source.renameTo(dest)) return true
-        return try {
-            source.copyTo(dest, overwrite = true)
-            source.delete()
-            true
-        } catch (_: Exception) {
-            false
-        }
+        return destFile.exists()
     }
 
-    fun restoreFileFromRecycleBin(recycledName: String, targetStoredName: String): Boolean {
-        if (!isSafeFileName(recycledName) || !isSafeFileName(targetStoredName)) return false
-        val src = recycleFileFor(recycledName)
-        if (!src.exists() || !src.isFile) return false
-        val dest = libraryFileFor(targetStoredName)
+    fun restoreEntryFromRecycleBin(recycleEntry: RecycleBinEntry, targetStoredName: String): Long {
+        val src = recycleFileFor(recycleEntry.recycledFileName)
+        if (!src.exists()) {
+            throw IllegalStateException("Recycled file is missing from storage.")
+        }
+        val dest = if (recycleEntry.entry.mediaKindOrNull != null) {
+            fileFor(targetStoredName)
+        } else {
+            libraryFileFor(targetStoredName)
+        }
         if (dest.exists()) dest.delete()
-        if (src.renameTo(dest)) return true
-        return try {
+        if (!src.renameTo(dest)) {
             src.copyTo(dest, overwrite = true)
             src.delete()
-            true
-        } catch (_: Exception) {
-            false
         }
+        return dest.length()
     }
 
-    fun deleteRecycleFile(recycledName: String) {
-        if (!isSafeFileName(recycledName)) return
-        recycleFileFor(recycledName).delete()
+    fun deleteRecycledFile(recycledFileName: String) {
+        if (!isSafeFileName(recycledFileName)) return
+        recycleFileFor(recycledFileName).delete()
     }
 
     fun deleteMediaFile(storedName: String) {
-        deleteEntryFile(storedName)
-    }
-
-    fun deleteEntryFile(storedName: String) {
         if (!isSafeFileName(storedName)) return
-        libraryFileFor(storedName).delete()
         fileFor(storedName).delete()
+        libraryFileFor(storedName).delete()
     }
 
     fun cleanupTempFiles(): Long {
@@ -462,10 +457,13 @@ class MediaStorage(private val context: Context) {
     }
 
     fun totalPrivateBytes(): Long {
-        return listOf(mediaDir, libraryDir).sumOf { dir ->
-            if (!dir.exists()) 0L
-            else dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") }?.sumOf { it.length() } ?: 0L
-        }
+        val mediaTotal = mediaDir.listFiles()
+            ?.filter { it.isFile && !it.name.endsWith(".tmp") }
+            ?.sumOf { it.length() } ?: 0L
+        val libraryTotal = libraryDir.listFiles()
+            ?.filter { it.isFile && !it.name.endsWith(".tmp") }
+            ?.sumOf { it.length() } ?: 0L
+        return mediaTotal + libraryTotal
     }
 
     private fun isSafeFileName(name: String): Boolean {

@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
 import com.example.model.ArchiveConflictStrategy
 import com.example.model.ArchiveProgress
@@ -31,6 +32,7 @@ import com.example.model.SubtitleSize
 import com.example.model.SubtitleStyle
 import com.example.model.ThemeMode
 import com.example.model.UserPreferences
+import com.example.model.mediaKindForName
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -44,7 +46,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
-import java.nio.charset.StandardCharsets
+import java.io.FileOutputStream
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
@@ -52,22 +54,26 @@ import kotlin.math.abs
 data class LibraryState(
     val ready: Boolean = false,
     val items: List<MediaItem> = emptyList(),
+    val files: List<FileEntry> = emptyList(),
     val folders: List<LibraryFolder> = listOf(LibraryFolder(id = ROOT_FOLDER_ID, name = "Library")),
     val playlists: List<SavedPlaylist> = emptyList(),
     val linkedFolders: List<LinkedFolder> = emptyList(),
-    val themeMode: ThemeMode = ThemeMode.DARK,
-    val preferences: UserPreferences = UserPreferences(),
-    val cacheBytes: Long = 0L,
-    val files: List<FileEntry> = items.map { FileEntry.fromMediaItem(it) },
     val recycleBin: List<RecycleBinEntry> = emptyList(),
     val hashCache: Map<String, CachedFileHash> = emptyMap(),
-    val duplicateHistory: List<DuplicateScanHistoryEntry> = emptyList()
+    val duplicateHistory: List<DuplicateScanHistoryEntry> = emptyList(),
+    val themeMode: ThemeMode = ThemeMode.DARK,
+    val preferences: UserPreferences = UserPreferences(),
+    val cacheBytes: Long = 0L
 ) {
     val totalStorageBytes: Long
-        get() = files.filter { !it.isLinkedExternal }.sumOf { it.sizeBytes }
+        get() = if (files.isNotEmpty()) {
+            files.filter { !it.isLinkedExternal }.sumOf { it.sizeBytes }
+        } else {
+            items.filter { !it.isLinkedExternal }.sumOf { it.sizeBytes }
+        }
 
     val totalDisplayBytes: Long
-        get() = files.sumOf { it.sizeBytes }
+        get() = if (files.isNotEmpty()) files.sumOf { it.sizeBytes } else items.sumOf { it.sizeBytes }
 
     val recentlyPlayed: List<MediaItem>
         get() = itemsFor(recentOnly = true)
@@ -103,6 +109,33 @@ data class LibraryState(
         return path.reversed()
     }
 
+    val effectiveFiles: List<FileEntry>
+        get() = if (files.isNotEmpty() || items.isEmpty()) {
+            files
+        } else {
+            items.map { FileEntry.fromMediaItem(it) }
+        }
+
+    fun filesFor(
+        category: FileCategory? = null,
+        folderId: String? = null,
+        favoritesOnly: Boolean = false,
+        recentOnly: Boolean = false
+    ): List<FileEntry> {
+        val filtered = effectiveFiles.filter { entry ->
+            if (category != null && entry.category != category) return@filter false
+            if (folderId != null && entry.folderId != folderId) return@filter false
+            if (favoritesOnly && !entry.favorite) return@filter false
+            if (recentOnly && entry.lastOpenedAt == null) return@filter false
+            true
+        }
+        return if (recentOnly) {
+            filtered.sortedByDescending { it.lastOpenedAt ?: 0L }
+        } else {
+            filtered.sortedBy { (it.title ?: it.name).lowercase(Locale.ROOT) }
+        }
+    }
+
     fun itemsFor(
         kind: MediaKind? = null,
         folderId: String? = null,
@@ -118,26 +151,6 @@ data class LibraryState(
         }
         return if (recentOnly) {
             filtered.sortedByDescending { it.lastPlayedAt ?: 0L }
-        } else {
-            filtered.sortedBy { it.name.lowercase(Locale.ROOT) }
-        }
-    }
-
-    fun filesFor(
-        category: FileCategory? = null,
-        folderId: String? = null,
-        favoritesOnly: Boolean = false,
-        recentOnly: Boolean = false
-    ): List<FileEntry> {
-        val filtered = files.filter { entry ->
-            if (category != null && entry.category != category) return@filter false
-            if (folderId != null && entry.folderId != folderId) return@filter false
-            if (favoritesOnly && !entry.favorite) return@filter false
-            if (recentOnly && entry.lastOpenedAt == null) return@filter false
-            true
-        }
-        return if (recentOnly) {
-            filtered.sortedByDescending { it.lastOpenedAt ?: 0L }
         } else {
             filtered.sortedBy { it.name.lowercase(Locale.ROOT) }
         }
@@ -167,10 +180,10 @@ class LibraryRepository(private val context: Context) {
     private val prefs by lazy {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
-    private val metadataFileV1: File
-        get() = File(context.filesDir, LIBRARY_FILE_NAME_V1)
-    private val metadataFileV2: File
-        get() = File(context.filesDir, LIBRARY_FILE_NAME_V2)
+    private val metadataFile: File
+        get() = File(context.filesDir, LIBRARY_FILE_NAME)
+    private val v2MetadataFile: File
+        get() = File(context.filesDir, LIBRARY_V2_FILE_NAME)
 
     private val _state = MutableStateFlow(LibraryState())
     val state: StateFlow<LibraryState> = _state.asStateFlow()
@@ -180,7 +193,7 @@ class LibraryRepository(private val context: Context) {
         return provider?.resolveUri(item) ?: storage.uriForItem(item)
     }
 
-    fun resolveFileUri(entry: FileEntry): Uri? = storage.resolveFileUri(entry)
+    fun resolveFileUri(entry: FileEntry): Uri? = storage.uriForEntry(entry)
 
     fun resolveLocalFile(entry: FileEntry): File? = storage.resolveLocalFile(entry)
 
@@ -211,7 +224,7 @@ class LibraryRepository(private val context: Context) {
     }
 
     suspend fun refreshCacheStats() = withContext(Dispatchers.IO) {
-        val bytes = cacheTotalBytes()
+        val bytes = thumbnailCache.cacheSizeBytes() + storage.tempFilesSizeBytes()
         mutex.withLock {
             _state.value = _state.value.copy(cacheBytes = bytes)
         }
@@ -220,7 +233,7 @@ class LibraryRepository(private val context: Context) {
     suspend fun clearCache(): Long = withContext(Dispatchers.IO) {
         thumbnailLoader.clear()
         val reclaimed = thumbnailCache.clearAll() + storage.cleanupTempFiles()
-        val remaining = cacheTotalBytes()
+        val remaining = thumbnailCache.cacheSizeBytes() + storage.tempFilesSizeBytes()
         mutex.withLock {
             _state.value = _state.value.copy(cacheBytes = remaining)
         }
@@ -230,12 +243,56 @@ class LibraryRepository(private val context: Context) {
     suspend fun clearPlaybackHistory() = withContext(Dispatchers.IO) {
         mutex.withLock {
             val current = _state.value
+            val clearedItems = current.items.map { item ->
+                item.copy(lastPlayedAt = null, resumeMs = 0L)
+            }
             val clearedFiles = current.files.map { entry ->
                 entry.copy(lastOpenedAt = null, resumeMs = 0L)
             }
-            val updated = syncItemsFromFiles(current.copy(files = clearedFiles))
+            val updated = current.copy(items = clearedItems, files = clearedFiles)
             savePayload(updated)
             _state.value = updated
+        }
+    }
+
+    suspend fun createTextFile(
+        name: String,
+        content: String,
+        folderId: String = ROOT_FOLDER_ID
+    ): FileEntry = withContext(Dispatchers.IO) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty() || trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains("..")) {
+            throw IllegalArgumentException("Enter a valid file name.")
+        }
+        mutex.withLock {
+            val current = _state.value
+            val targetFolderId = if (current.folders.any { it.id == folderId }) folderId else ROOT_FOLDER_ID
+            if (current.files.any { it.folderId == targetFolderId && it.name.equals(trimmed, ignoreCase = true) }) {
+                throw IllegalArgumentException("A file named $trimmed already exists in this folder.")
+            }
+            val typeInfo = FileTypeRegistry.classify(trimmed)
+            val ext = FileTypeRegistry.extensionOf(trimmed).ifBlank { "txt" }
+            val id = newId("doc")
+            val storedName = "$id.$ext"
+            val result = storage.writeLibraryTextFile(storedName, content)
+            val now = System.currentTimeMillis()
+            val entry = FileEntry(
+                id = id,
+                name = trimmed,
+                storedName = storedName,
+                category = typeInfo.category,
+                mimeType = typeInfo.mimeType,
+                sizeBytes = result.sizeBytes,
+                folderId = targetFolderId,
+                addedAt = now,
+                createdAt = now,
+                modifiedAt = now,
+                contentHash = result.contentHash
+            )
+            val updated = current.copy(files = current.files + entry)
+            savePayload(updated)
+            _state.value = updated
+            entry
         }
     }
 
@@ -248,11 +305,8 @@ class LibraryRepository(private val context: Context) {
         val targetFolderId = if (current.folders.any { it.id == folderId }) folderId else ROOT_FOLDER_ID
         val existingHashes = current.files.mapNotNull { it.contentHash }.toMutableSet()
         val existingNames = current.files.map { it.name.lowercase(Locale.ROOT) to it.sizeBytes }.toMutableSet()
-        val workingFolderNames = current.files
-            .filter { it.folderId == targetFolderId }
-            .map { it.name }
-            .toMutableList()
-        val newEntries = mutableListOf<FileEntry>()
+        val newItems = mutableListOf<MediaItem>()
+        val newFiles = mutableListOf<FileEntry>()
         val issues = mutableListOf<ImportIssue>()
         var skippedDuplicates = 0
         var cancelled = false
@@ -260,94 +314,105 @@ class LibraryRepository(private val context: Context) {
         try {
             for (uri in uris) {
                 currentCoroutineContext().ensureActive()
-                val (rawName, sizeHint) = storage.queryDisplayNameAndSize(uri)
-                val typeInfo = FileTypeRegistry.classify(rawName)
-                if (skipDuplicates && sizeHint > 0L && (rawName.lowercase(Locale.ROOT) to sizeHint) in existingNames) {
+                val (name, sizeHint) = storage.queryDisplayNameAndSize(uri)
+                val hintedMime = try {
+                    context.contentResolver.getType(uri)
+                } catch (_: Exception) {
+                    null
+                }
+                val typeInfo = FileTypeRegistry.classify(name, hintedMime)
+                val kind = mediaKindForName(name) ?: when (typeInfo.category) {
+                    FileCategory.VIDEO -> MediaKind.VIDEO
+                    FileCategory.AUDIO -> MediaKind.AUDIO
+                    else -> null
+                }
+                if (skipDuplicates && sizeHint > 0L && (name.lowercase(Locale.ROOT) to sizeHint) in existingNames) {
                     skippedDuplicates++
                     continue
                 }
-                val ext = typeInfo.extension.ifBlank { "bin" }
-                val id = newId("file")
+                val ext = name.substringAfterLast('.', if (kind != null) "media" else "bin").lowercase(Locale.ROOT)
+                val id = newId(if (kind != null) "media" else "file")
                 val storedName = "$id.$ext"
-                val isMedia = typeInfo.category == FileCategory.VIDEO || typeInfo.category == FileCategory.AUDIO
                 try {
-                    val result = storage.saveEntryFromUri(
-                        uri = uri,
-                        storedName = storedName,
-                        extractMediaMeta = isMedia,
-                        targetDir = storage.libraryDir
-                    )
+                    val result = if (kind != null) {
+                        storage.saveFromUri(uri, storedName)
+                    } else {
+                        storage.saveLibraryFileFromUri(uri, storedName)
+                    }
                     if (skipDuplicates && result.contentHash in existingHashes) {
-                        storage.deleteEntryFile(storedName)
+                        storage.deleteMediaFile(storedName)
                         skippedDuplicates++
                         continue
                     }
                     existingHashes.add(result.contentHash)
-                    existingNames.add(rawName.lowercase(Locale.ROOT) to result.sizeBytes)
-
-                    val uniqueName = availableFileName(rawName, workingFolderNames)
-                    workingFolderNames.add(uniqueName)
-
+                    existingNames.add(name.lowercase(Locale.ROOT) to result.sizeBytes)
                     val now = System.currentTimeMillis()
-                    val modifiedAt = storage.queryLastModified(uri)
-                    val resolvedMime = result.metadata.mimeType ?: typeInfo.mimeType
-                    newEntries.add(
-                        FileEntry(
-                            id = id,
-                            name = uniqueName,
-                            storedName = storedName,
-                            category = typeInfo.category,
-                            mimeType = resolvedMime,
-                            sizeBytes = result.sizeBytes,
-                            durationMs = result.metadata.durationMs,
-                            folderId = targetFolderId,
-                            favorite = false,
-                            resumeMs = 0L,
-                            addedAt = now,
-                            createdAt = modifiedAt,
-                            modifiedAt = modifiedAt,
-                            contentHash = result.contentHash,
-                            title = result.metadata.title,
-                            artist = result.metadata.artist,
-                            album = result.metadata.album,
-                            videoWidth = result.metadata.videoWidth,
-                            videoHeight = result.metadata.videoHeight
-                        )
+                    val entry = FileEntry(
+                        id = id,
+                        name = name,
+                        storedName = storedName,
+                        category = typeInfo.category,
+                        mimeType = result.metadata.mimeType ?: typeInfo.mimeType,
+                        sizeBytes = result.sizeBytes,
+                        durationMs = result.metadata.durationMs,
+                        folderId = targetFolderId,
+                        favorite = false,
+                        resumeMs = 0L,
+                        addedAt = now,
+                        createdAt = now,
+                        modifiedAt = now,
+                        contentHash = result.contentHash,
+                        title = result.metadata.title,
+                        artist = result.metadata.artist,
+                        album = result.metadata.album,
+                        videoWidth = result.metadata.videoWidth,
+                        videoHeight = result.metadata.videoHeight
                     )
+                    newFiles.add(entry)
+                    if (kind != null) {
+                        newItems.add(
+                            MediaItem(
+                                id = id,
+                                name = name,
+                                storedName = storedName,
+                                kind = kind,
+                                sizeBytes = result.sizeBytes,
+                                durationMs = result.metadata.durationMs,
+                                folderId = targetFolderId,
+                                favorite = false,
+                                resumeMs = 0L,
+                                addedAt = now,
+                                contentHash = result.contentHash,
+                                title = result.metadata.title,
+                                artist = result.metadata.artist,
+                                album = result.metadata.album,
+                                mimeType = result.metadata.mimeType,
+                                videoWidth = result.metadata.videoWidth,
+                                videoHeight = result.metadata.videoHeight
+                            )
+                        )
+                    }
                 } catch (ce: CancellationException) {
-                    storage.deleteEntryFile(storedName)
+                    storage.deleteMediaFile(storedName)
                     throw ce
                 } catch (e: Exception) {
-                    storage.deleteEntryFile(storedName)
-                    issues.add(ImportIssue(rawName, e.message ?: "Could not import this file."))
+                    storage.deleteMediaFile(storedName)
+                    issues.add(ImportIssue(name, e.message ?: "Could not import this file."))
                 }
             }
         } catch (_: CancellationException) {
             cancelled = true
         }
 
-        if (newEntries.isNotEmpty()) {
+        if (newFiles.isNotEmpty()) {
             mutex.withLock {
                 val latest = _state.value
                 val resolvedFolder = if (latest.folders.any { it.id == targetFolderId }) targetFolderId else ROOT_FOLDER_ID
-                val existingDestNames = latest.files
-                    .filter { it.folderId == resolvedFolder }
-                    .map { it.name }
-                    .toMutableList()
-                val merged = newEntries.map { entry ->
-                    val unique = availableFileName(entry.name, existingDestNames)
-                    existingDestNames.add(unique)
-                    entry.copy(folderId = resolvedFolder, name = unique)
-                }
-                val newCacheEntries = merged.mapNotNull { entry ->
-                    val h = entry.contentHash ?: return@mapNotNull null
-                    entry.id to CachedFileHash(entry.sizeBytes, entry.modifiedAt, h)
-                }.toMap()
-                val updated = syncItemsFromFiles(
-                    latest.copy(
-                        files = latest.files + merged,
-                        hashCache = latest.hashCache + newCacheEntries
-                    )
+                val mergedFiles = newFiles.map { it.copy(folderId = resolvedFolder) }
+                val mergedItems = newItems.map { it.copy(folderId = resolvedFolder) }
+                val updated = latest.copy(
+                    items = latest.items + mergedItems,
+                    files = latest.files + mergedFiles
                 )
                 savePayload(updated)
                 _state.value = updated
@@ -355,7 +420,7 @@ class LibraryRepository(private val context: Context) {
         }
 
         ImportSummary(
-            importedCount = newEntries.size,
+            importedCount = newFiles.size,
             skippedDuplicates = skippedDuplicates,
             issues = issues,
             cancelled = cancelled
@@ -371,7 +436,7 @@ class LibraryRepository(private val context: Context) {
         val collectedUris = mutableListOf<Uri>()
         val issues = mutableListOf<ImportIssue>()
         try {
-            collectTreeUris(rootDoc, depth = 0, counter = intArrayOf(0), out = collectedUris)
+            collectTreeMediaUris(rootDoc, depth = 0, counter = intArrayOf(0), out = collectedUris)
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
@@ -388,16 +453,10 @@ class LibraryRepository(private val context: Context) {
         try {
             context.contentResolver.takePersistableUriPermission(
                 treeUri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
         } catch (_: SecurityException) {
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    treeUri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: SecurityException) {
-            }
+            // Some providers grant transient access or reject persistable flags; continue if readable.
         }
 
         val rootDoc = DocumentFile.fromTreeUri(context, treeUri)
@@ -408,7 +467,7 @@ class LibraryRepository(private val context: Context) {
         val scannedDocs = mutableListOf<DocumentFile>()
         val issues = mutableListOf<ImportIssue>()
         try {
-            collectTreeDocs(rootDoc, depth = 0, counter = intArrayOf(0), out = scannedDocs)
+            collectTreeMediaDocs(rootDoc, depth = 0, counter = intArrayOf(0), out = scannedDocs)
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
@@ -416,10 +475,11 @@ class LibraryRepository(private val context: Context) {
         }
 
         val currentSnapshot = mutex.withLock { _state.value }
-        val existingUris = currentSnapshot.files.mapNotNull { it.externalUri }.toHashSet()
+        val existingUris = currentSnapshot.items.mapNotNull { it.externalUri }.toHashSet()
         val existingLinked = currentSnapshot.linkedFolders.find { it.uri == treeUriString }
         val targetFolderId = existingLinked?.folderId ?: newId("folder")
-        val addedEntries = mutableListOf<FileEntry>()
+        val addedItems = mutableListOf<MediaItem>()
+        val addedFiles = mutableListOf<FileEntry>()
         val now = System.currentTimeMillis()
 
         for (doc in scannedDocs) {
@@ -427,18 +487,42 @@ class LibraryRepository(private val context: Context) {
             val docUriStr = doc.uri.toString()
             if (docUriStr in existingUris) continue
             val docName = doc.name ?: continue
+            val kind = mediaKindForName(docName) ?: continue
             val typeInfo = FileTypeRegistry.classify(docName, doc.type)
-            val isMedia = typeInfo.category == FileCategory.VIDEO || typeInfo.category == FileCategory.AUDIO
-            val metadata = if (isMedia) storage.extractMetadata(doc.uri) else ExtractedMediaMetadata()
+            val metadata = storage.extractMetadata(doc.uri)
+            val id = newId("ext")
+            val sizeBytes = doc.length().coerceAtLeast(0L)
             val modifiedAt = doc.lastModified().takeIf { it > 0L } ?: now
-            addedEntries.add(
+            addedItems.add(
+                MediaItem(
+                    id = id,
+                    name = docName,
+                    storedName = "",
+                    kind = kind,
+                    sizeBytes = sizeBytes,
+                    durationMs = metadata.durationMs,
+                    folderId = targetFolderId,
+                    favorite = false,
+                    resumeMs = 0L,
+                    addedAt = now,
+                    externalUri = docUriStr,
+                    sourceTreeUri = treeUriString,
+                    title = metadata.title,
+                    artist = metadata.artist,
+                    album = metadata.album,
+                    mimeType = metadata.mimeType,
+                    videoWidth = metadata.videoWidth,
+                    videoHeight = metadata.videoHeight
+                )
+            )
+            addedFiles.add(
                 FileEntry(
-                    id = newId("ext"),
+                    id = id,
                     name = docName,
                     storedName = "",
                     category = typeInfo.category,
                     mimeType = metadata.mimeType ?: typeInfo.mimeType,
-                    sizeBytes = doc.length().coerceAtLeast(0L),
+                    sizeBytes = sizeBytes,
                     durationMs = metadata.durationMs,
                     folderId = targetFolderId,
                     favorite = false,
@@ -472,34 +556,33 @@ class LibraryRepository(private val context: Context) {
                 newFolder.id
             }
 
-            val finalAdded = addedEntries.map { it.copy(folderId = resolvedFolderId) }
-            val syncTime = System.currentTimeMillis()
+            val finalAddedItems = addedItems.map { it.copy(folderId = resolvedFolderId) }
+            val finalAddedFiles = addedFiles.map { it.copy(folderId = resolvedFolderId) }
             val updatedLinked = if (latestLinked != null) {
                 current.linkedFolders.map {
-                    if (it.uri == treeUriString) it.copy(lastSyncedAt = syncTime, permissionLost = false) else it
+                    if (it.uri == treeUriString) it.copy(lastSyncedAt = now, permissionLost = false) else it
                 }
             } else {
                 current.linkedFolders + LinkedFolder(
                     uri = treeUriString,
                     displayName = folderName,
                     folderId = resolvedFolderId,
-                    addedAt = syncTime,
-                    lastSyncedAt = syncTime,
+                    addedAt = now,
+                    lastSyncedAt = now,
                     permissionLost = false
                 )
             }
 
-            val updated = syncItemsFromFiles(
-                current.copy(
-                    files = current.files + finalAdded,
-                    linkedFolders = updatedLinked
-                )
+            val updated = current.copy(
+                items = current.items + finalAddedItems,
+                files = current.files + finalAddedFiles,
+                linkedFolders = updatedLinked
             )
             savePayload(updated)
             _state.value = updated
             ImportSummary(
-                importedCount = finalAdded.size,
-                skippedDuplicates = (scannedDocs.size - finalAdded.size).coerceAtLeast(0),
+                importedCount = finalAddedFiles.size,
+                skippedDuplicates = (scannedDocs.size - finalAddedFiles.size).coerceAtLeast(0),
                 issues = issues
             )
         }
@@ -540,77 +623,34 @@ class LibraryRepository(private val context: Context) {
         mutex.withLock {
             val current = _state.value
             val removedIds = current.files.filter { it.sourceTreeUri == uriString }.map { it.id }.toSet()
-            removedIds.forEach { thumbnailCache.invalidate(it) }
-            val updated = syncItemsFromFiles(
-                current.copy(
-                    files = current.files.filterNot { it.sourceTreeUri == uriString },
-                    linkedFolders = current.linkedFolders.filterNot { it.uri == uriString },
-                    playlists = current.playlists.map { pl ->
-                        pl.copy(itemIds = pl.itemIds.filterNot { it in removedIds })
-                    },
-                    hashCache = current.hashCache.filterKeys { it !in removedIds },
-                    cacheBytes = cacheTotalBytes()
-                )
+            removedIds.forEach {
+                thumbnailCache.invalidate(it)
+                thumbnailLoader.evict(it)
+            }
+            val updated = current.copy(
+                items = current.items.filterNot { it.sourceTreeUri == uriString },
+                files = current.files.filterNot { it.sourceTreeUri == uriString },
+                linkedFolders = current.linkedFolders.filterNot { it.uri == uriString },
+                playlists = current.playlists.map { pl ->
+                    pl.copy(itemIds = pl.itemIds.filterNot { it in removedIds })
+                },
+                cacheBytes = thumbnailCache.cacheSizeBytes() + storage.tempFilesSizeBytes()
             )
             savePayload(updated)
             _state.value = updated
-        }
-    }
-
-    suspend fun createTextFile(
-        fileName: String,
-        content: String,
-        folderId: String = ROOT_FOLDER_ID
-    ): FileEntry = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            val current = _state.value
-            val trimmed = fileName.trim()
-            if (trimmed.isEmpty() || trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains("..")) {
-                throw IllegalArgumentException("Enter a valid file name.")
-            }
-            val resolvedName = if (trimmed.contains('.')) trimmed else "$trimmed.txt"
-            val targetFolderId = if (current.folders.any { it.id == folderId }) folderId else ROOT_FOLDER_ID
-            if (current.files.any { it.folderId == targetFolderId && it.name.equals(resolvedName, ignoreCase = true) }) {
-                throw IllegalArgumentException("A file named “$resolvedName” already exists in this folder.")
-            }
-            val typeInfo = FileTypeRegistry.classify(resolvedName)
-            val id = newId("file")
-            val ext = typeInfo.extension.ifBlank { "txt" }
-            val storedName = "$id.$ext"
-            val stored = storage.saveBytesToLibrary(content.toByteArray(StandardCharsets.UTF_8), storedName)
-            val now = System.currentTimeMillis()
-            val entry = FileEntry(
-                id = id,
-                name = resolvedName,
-                storedName = storedName,
-                category = typeInfo.category,
-                mimeType = typeInfo.mimeType,
-                sizeBytes = stored.sizeBytes,
-                folderId = targetFolderId,
-                addedAt = now,
-                createdAt = now,
-                modifiedAt = now,
-                contentHash = stored.contentHash
-            )
-            val updated = syncItemsFromFiles(
-                current.copy(
-                    files = current.files + entry,
-                    hashCache = current.hashCache + (id to CachedFileHash(stored.sizeBytes, now, stored.contentHash))
-                )
-            )
-            savePayload(updated)
-            _state.value = updated
-            entry
         }
     }
 
     suspend fun toggleFavorite(id: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val current = _state.value
+            val updatedItems = current.items.map {
+                if (it.id == id) it.copy(favorite = !it.favorite) else it
+            }
             val updatedFiles = current.files.map {
                 if (it.id == id) it.copy(favorite = !it.favorite) else it
             }
-            val updated = syncItemsFromFiles(current.copy(files = updatedFiles))
+            val updated = current.copy(items = updatedItems, files = updatedFiles)
             savePayload(updated)
             _state.value = updated
         }
@@ -620,6 +660,16 @@ class LibraryRepository(private val context: Context) {
         mutex.withLock {
             val current = _state.value
             val now = System.currentTimeMillis()
+            val updatedItems = current.items.map {
+                if (it.id == id) {
+                    it.copy(
+                        lastPlayedAt = now,
+                        durationMs = if (durationMs > 0L) durationMs else it.durationMs
+                    )
+                } else {
+                    it
+                }
+            }
             val updatedFiles = current.files.map {
                 if (it.id == id) {
                     it.copy(
@@ -630,7 +680,7 @@ class LibraryRepository(private val context: Context) {
                     it
                 }
             }
-            val updated = syncItemsFromFiles(current.copy(files = updatedFiles))
+            val updated = current.copy(items = updatedItems, files = updatedFiles)
             savePayload(updated)
             _state.value = updated
         }
@@ -644,64 +694,55 @@ class LibraryRepository(private val context: Context) {
         mutex.withLock {
             val current = _state.value
             val clamped = positionMs.coerceAtLeast(0L)
-            val existing = current.files.find { it.id == id } ?: return@withContext
+            val existing = current.items.find { it.id == id } ?: return@withContext
             if (existing.resumeMs == clamped) return@withContext
             if (!force && clamped > 0L && abs(existing.resumeMs - clamped) < 1000L) return@withContext
+            val updatedItems = current.items.map {
+                if (it.id == id) it.copy(resumeMs = clamped) else it
+            }
             val updatedFiles = current.files.map {
                 if (it.id == id) it.copy(resumeMs = clamped) else it
             }
-            val updated = syncItemsFromFiles(current.copy(files = updatedFiles))
+            val updated = current.copy(items = updatedItems, files = updatedFiles)
             savePayload(updated)
             _state.value = updated
         }
     }
 
-    suspend fun updatePdfReadingState(
-        fileId: String,
-        page: Int,
-        bookmarks: List<Int>
-    ) = withContext(Dispatchers.IO) {
+    suspend fun savePdfReadingState(id: String, page: Int, bookmarks: List<Int>) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val current = _state.value
-            val existing = current.files.find { it.id == fileId } ?: return@withContext
-            val normalizedPage = page.coerceAtLeast(0)
-            val normalizedBookmarks = bookmarks.distinct().sorted()
-            if (existing.lastPdfPage == normalizedPage && existing.pdfBookmarks == normalizedBookmarks) {
-                return@withContext
+            val updatedFiles = current.files.map {
+                if (it.id == id) it.copy(lastPdfPage = page.coerceAtLeast(0), pdfBookmarks = bookmarks.distinct().sorted()) else it
             }
-            val updated = syncItemsFromFiles(
-                current.copy(
-                    files = current.files.map {
-                        if (it.id == fileId) {
-                            it.copy(lastPdfPage = normalizedPage, pdfBookmarks = normalizedBookmarks)
-                        } else {
-                            it
-                        }
-                    }
-                )
-            )
+            val updated = current.copy(files = updatedFiles)
             savePayload(updated)
             _state.value = updated
         }
     }
 
     suspend fun computeAndCacheSha256(fileId: String): String? = withContext(Dispatchers.IO) {
-        val entry = mutex.withLock { _state.value.files.find { it.id == fileId } } ?: return@withContext null
-        val hash = storage.resolveLocalFile(entry)?.let { storage.computeSha256ForFile(it) }
-            ?: storage.resolveFileUri(entry)?.let { storage.computeSha256ForUri(it) }
-            ?: return@withContext null
+        val entry = mutex.withLock {
+            _state.value.files.find { it.id == fileId }
+        } ?: return@withContext null
+        entry.contentHash?.takeIf { it.isNotBlank() }?.let { return@withContext it }
+
+        val hash = try {
+            storage.resolveLocalFile(entry)?.let { storage.computeSha256ForFile(it) }
+                ?: storage.uriForEntry(entry)?.let { storage.computeSha256ForUri(it) }
+        } catch (_: Exception) {
+            null
+        } ?: return@withContext null
+
         mutex.withLock {
             val current = _state.value
-            val updated = syncItemsFromFiles(
-                current.copy(
-                    files = current.files.map {
-                        if (it.id == fileId) it.copy(contentHash = hash) else it
-                    },
-                    hashCache = current.hashCache + (
-                        fileId to CachedFileHash(entry.sizeBytes, entry.modifiedAt, hash)
-                    )
-                )
-            )
+            val updatedFiles = current.files.map {
+                if (it.id == fileId) it.copy(contentHash = hash) else it
+            }
+            val updatedItems = current.items.map {
+                if (it.id == fileId) it.copy(contentHash = hash) else it
+            }
+            val updated = current.copy(items = updatedItems, files = updatedFiles)
             savePayload(updated)
             _state.value = updated
         }
@@ -711,32 +752,30 @@ class LibraryRepository(private val context: Context) {
     suspend fun renameItem(id: String, newName: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val current = _state.value
-            val target = current.files.find { it.id == id } ?: return@withContext
+            val targetFile = current.files.find { it.id == id }
+            val targetItem = current.items.find { it.id == id }
+            val currentName = targetFile?.name ?: targetItem?.name ?: return@withContext
+            val targetFolderId = targetFile?.folderId ?: targetItem?.folderId ?: ROOT_FOLDER_ID
+
             val trimmed = newName.trim()
             if (trimmed.isEmpty() || trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains("..")) {
                 throw IllegalArgumentException("Enter a valid file name.")
             }
-            val ext = target.name.substringAfterLast('.', "")
+            val ext = currentName.substringAfterLast('.', "")
             val resolvedName = if (ext.isNotEmpty() && !trimmed.lowercase(Locale.ROOT).endsWith(".${ext.lowercase(Locale.ROOT)}")) {
                 "$trimmed.$ext"
             } else {
                 trimmed
             }
-            if (current.files.any {
-                    it.id != id &&
-                        it.folderId == target.folderId &&
-                        it.name.equals(resolvedName, ignoreCase = true)
-                }
+            if (current.files.any { it.id != id && it.folderId == targetFolderId && it.name.equals(resolvedName, ignoreCase = true) } ||
+                current.items.any { it.id != id && it.folderId == targetFolderId && it.name.equals(resolvedName, ignoreCase = true) }
             ) {
                 throw IllegalArgumentException("A file with that name already exists in this folder.")
             }
             val now = System.currentTimeMillis()
-            val updated = syncItemsFromFiles(
-                current.copy(
-                    files = current.files.map {
-                        if (it.id == id) it.copy(name = resolvedName, modifiedAt = now) else it
-                    }
-                )
+            val updated = current.copy(
+                items = current.items.map { if (it.id == id) it.copy(name = resolvedName) else it },
+                files = current.files.map { if (it.id == id) it.copy(name = resolvedName, modifiedAt = now) else it }
             )
             savePayload(updated)
             _state.value = updated
@@ -808,20 +847,13 @@ class LibraryRepository(private val context: Context) {
                     remaining[i] = remaining[i].copy(name = resolved, parentId = parentId)
                 }
             }
-            val occupied = current.files
-                .filter { it.folderId == parentId }
-                .map { it.name }
-                .toMutableList()
-            val updatedFiles = current.files.map { entry ->
-                if (entry.folderId == id) {
-                    val safeName = availableFileName(entry.name, occupied)
-                    occupied.add(safeName)
-                    entry.copy(folderId = parentId, name = safeName)
-                } else {
-                    entry
-                }
+            val updatedItems = current.items.map {
+                if (it.folderId == id) it.copy(folderId = parentId) else it
             }
-            val updated = syncItemsFromFiles(current.copy(folders = remaining, files = updatedFiles))
+            val updatedFiles = current.files.map {
+                if (it.folderId == id) it.copy(folderId = parentId) else it
+            }
+            val updated = current.copy(folders = remaining, items = updatedItems, files = updatedFiles)
             savePayload(updated)
             _state.value = updated
         }
@@ -833,88 +865,142 @@ class LibraryRepository(private val context: Context) {
             if (current.folders.none { it.id == folderId }) {
                 throw IllegalArgumentException("Choose a folder that still exists.")
             }
-            val occupiedInDest = current.files
+            val occupied = current.files
                 .filter { it.folderId == folderId && it.id !in ids }
-                .map { it.name }
-                .toMutableList()
+                .map { it.name.lowercase(Locale.ROOT) }
+                .toMutableSet()
+            val renamedMap = HashMap<String, String>()
+            for (entry in current.files) {
+                if (entry.id in ids) {
+                    val resolved = disambiguateFileName(entry.name, occupied)
+                    occupied.add(resolved.lowercase(Locale.ROOT))
+                    renamedMap[entry.id] = resolved
+                }
+            }
+            val now = System.currentTimeMillis()
             val updatedFiles = current.files.map { entry ->
-                if (entry.id in ids && entry.folderId != folderId) {
-                    val safeName = availableFileName(entry.name, occupiedInDest)
-                    occupiedInDest.add(safeName)
-                    entry.copy(folderId = folderId, name = safeName)
+                if (entry.id in ids) {
+                    entry.copy(
+                        folderId = folderId,
+                        name = renamedMap[entry.id] ?: entry.name,
+                        modifiedAt = now
+                    )
                 } else {
                     entry
                 }
             }
-            val updated = syncItemsFromFiles(current.copy(files = updatedFiles))
+            val updatedItems = current.items.map { item ->
+                if (item.id in ids) {
+                    item.copy(
+                        folderId = folderId,
+                        name = renamedMap[item.id] ?: item.name
+                    )
+                } else {
+                    item
+                }
+            }
+            val updated = current.copy(items = updatedItems, files = updatedFiles)
             savePayload(updated)
             _state.value = updated
         }
     }
 
-    suspend fun copyItems(ids: Set<String>, folderId: String): Int = withContext(Dispatchers.IO) {
+    suspend fun copyItems(ids: Set<String>, targetFolderId: String): Int = withContext(Dispatchers.IO) {
         mutex.withLock {
             val current = _state.value
-            if (current.folders.none { it.id == folderId }) {
+            if (current.folders.none { it.id == targetFolderId }) {
                 throw IllegalArgumentException("Choose a folder that still exists.")
             }
             val occupied = current.files
-                .filter { it.folderId == folderId }
-                .map { it.name }
-                .toMutableList()
-            val copies = mutableListOf<FileEntry>()
+                .filter { it.folderId == targetFolderId }
+                .map { it.name.lowercase(Locale.ROOT) }
+                .toMutableSet()
+            val addedFiles = mutableListOf<FileEntry>()
+            val addedItems = mutableListOf<MediaItem>()
             val now = System.currentTimeMillis()
-            for (source in current.files) {
-                if (source.id !in ids) continue
-                if (source.isLinkedExternal) {
-                    throw IllegalStateException("External folder links cannot be copied directly. Import a local copy instead.")
-                }
+
+            for (entry in current.files) {
+                if (entry.id !in ids || entry.isLinkedExternal) continue
                 val newId = newId("copy")
-                val ext = source.storedName.substringAfterLast('.', FileTypeRegistry.extensionOf(source.name).ifBlank { "bin" })
+                val ext = entry.storedName.substringAfterLast('.', FileTypeRegistry.extensionOf(entry.name).ifBlank { "bin" })
                 val newStored = "$newId.$ext"
-                val size = storage.copyEntryFile(source.storedName, newStored)
-                val safeName = availableFileName(source.name, occupied)
-                occupied.add(safeName)
-                copies.add(
-                    source.copy(
-                        id = newId,
-                        name = safeName,
-                        storedName = newStored,
-                        sizeBytes = size,
-                        folderId = folderId,
-                        favorite = false,
-                        resumeMs = 0L,
-                        lastOpenedAt = null,
-                        addedAt = now,
-                        createdAt = now,
-                        modifiedAt = now
-                    )
+                val sizeBytes = storage.copyEntryFile(entry, newStored)
+                val newName = disambiguateFileName(entry.name, occupied)
+                occupied.add(newName.lowercase(Locale.ROOT))
+                val copiedEntry = entry.copy(
+                    id = newId,
+                    name = newName,
+                    storedName = newStored,
+                    sizeBytes = sizeBytes,
+                    folderId = targetFolderId,
+                    favorite = false,
+                    resumeMs = 0L,
+                    lastOpenedAt = null,
+                    addedAt = now,
+                    createdAt = now,
+                    modifiedAt = now
                 )
+                addedFiles.add(copiedEntry)
+                val sourceItem = current.items.find { it.id == entry.id }
+                if (sourceItem != null) {
+                    addedItems.add(
+                        sourceItem.copy(
+                            id = newId,
+                            name = newName,
+                            storedName = newStored,
+                            sizeBytes = sizeBytes,
+                            folderId = targetFolderId,
+                            favorite = false,
+                            resumeMs = 0L,
+                            lastPlayedAt = null,
+                            addedAt = now
+                        )
+                    )
+                } else {
+                    copiedEntry.toMediaItemOrNull()?.let { addedItems.add(it) }
+                }
             }
-            if (copies.isNotEmpty()) {
-                val updated = syncItemsFromFiles(current.copy(files = current.files + copies))
+
+            if (addedFiles.isNotEmpty()) {
+                val updated = current.copy(
+                    items = current.items + addedItems,
+                    files = current.files + addedFiles
+                )
                 savePayload(updated)
                 _state.value = updated
             }
-            copies.size
+            addedFiles.size
         }
     }
 
     suspend fun duplicateItem(id: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val current = _state.value
-            val source = current.files.find { it.id == id } ?: return@withContext
-            if (source.isLinkedExternal) {
+            val sourceEntry = current.files.find { it.id == id }
+            val sourceItem = current.items.find { it.id == id }
+            if (sourceEntry == null && sourceItem == null) return@withContext
+            val isLinked = sourceEntry?.isLinkedExternal ?: sourceItem?.isLinkedExternal ?: false
+            if (isLinked) {
                 throw IllegalStateException("External folder links cannot be duplicated here. Import as a local copy instead.")
             }
+            val targetFolderId = sourceEntry?.folderId ?: sourceItem?.folderId ?: ROOT_FOLDER_ID
+            val occupied = current.files
+                .filter { it.folderId == targetFolderId }
+                .map { it.name.lowercase(Locale.ROOT) }
+                .toHashSet()
+            val origName = sourceEntry?.name ?: sourceItem!!.name
+            val origStored = sourceEntry?.storedName ?: sourceItem!!.storedName
             val newItemId = newId("copy")
-            val ext = source.storedName.substringAfterLast('.', FileTypeRegistry.extensionOf(source.name).ifBlank { "bin" })
+            val ext = origStored.substringAfterLast('.', "media")
             val storedName = "$newItemId.$ext"
-            val sizeBytes = storage.copyEntryFile(source.storedName, storedName)
-            val occupied = current.files.filter { it.folderId == source.folderId }.map { it.name }
-            val resolvedName = availableFileName(copyName(source.name), occupied)
+            val sizeBytes = if (sourceEntry != null) {
+                storage.copyEntryFile(sourceEntry, storedName)
+            } else {
+                storage.copyMediaFile(origStored, storedName)
+            }
+            val resolvedName = disambiguateFileName(copyName(origName), occupied)
             val now = System.currentTimeMillis()
-            val copyEntry = source.copy(
+            val copyEntry = (sourceEntry ?: FileEntry.fromMediaItem(sourceItem!!)).copy(
                 id = newItemId,
                 name = resolvedName,
                 storedName = storedName,
@@ -926,7 +1012,21 @@ class LibraryRepository(private val context: Context) {
                 createdAt = now,
                 modifiedAt = now
             )
-            val updated = syncItemsFromFiles(current.copy(files = current.files + copyEntry))
+            val copyMedia = sourceItem?.copy(
+                id = newItemId,
+                name = resolvedName,
+                storedName = storedName,
+                sizeBytes = sizeBytes,
+                favorite = false,
+                resumeMs = 0L,
+                lastPlayedAt = null,
+                addedAt = now
+            ) ?: copyEntry.toMediaItemOrNull()
+
+            val updated = current.copy(
+                items = if (copyMedia != null) current.items + copyMedia else current.items,
+                files = current.files + copyEntry
+            )
             savePayload(updated)
             _state.value = updated
         }
@@ -935,47 +1035,47 @@ class LibraryRepository(private val context: Context) {
     suspend fun deleteItems(ids: Set<String>) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val current = _state.value
-            val toRemove = current.files.filter { it.id in ids }
+            val entriesToRemove = current.files.filter { it.id in ids }
+            val extraItemsToRemove = current.items.filter { item -> item.id in ids && entriesToRemove.none { it.id == item.id } }
             val now = System.currentTimeMillis()
-            val newRecycled = mutableListOf<RecycleBinEntry>()
+            val addedRecycled = mutableListOf<RecycleBinEntry>()
 
-            for (entry in toRemove) {
-                thumbnailCache.invalidate(entry.id)
-                if (!entry.isLinkedExternal) {
-                    val recId = newId("rec")
-                    val ext = entry.storedName.substringAfterLast('.', FileTypeRegistry.extensionOf(entry.name).ifBlank { "bin" })
-                    val recFileName = "$recId.$ext"
-                    if (storage.moveFileToRecycleBin(entry.storedName, recFileName)) {
-                        val pathLabel = current.folderPath(entry.folderId)
-                            .joinToString(" / ") { it.name }
-                            .ifBlank { "Library" }
-                        newRecycled.add(
+            for (entry in entriesToRemove) {
+                if (!entry.isLinkedExternal && entry.storedName.isNotBlank()) {
+                    val recName = "${newId("rec")}_${entry.storedName}"
+                    if (storage.moveEntryToRecycleBin(entry, recName)) {
+                        addedRecycled.add(
                             RecycleBinEntry(
-                                id = recId,
+                                id = newId("bin"),
                                 entry = entry,
-                                recycledFileName = recFileName,
+                                recycledFileName = recName,
                                 deletedAt = now,
                                 originalFolderId = entry.folderId,
-                                originalFolderPath = pathLabel
+                                originalFolderPath = folderPathLabel(entry.folderId, current.folders)
                             )
                         )
-                    } else {
-                        storage.deleteEntryFile(entry.storedName)
                     }
                 }
+                thumbnailCache.invalidate(entry.id)
+                thumbnailLoader.evict(entry.id)
+            }
+            for (item in extraItemsToRemove) {
+                if (!item.isLinkedExternal) {
+                    storage.deleteMediaFile(item.storedName)
+                }
+                thumbnailCache.invalidate(item.id)
+                thumbnailLoader.evict(item.id)
             }
 
             val updatedPlaylists = current.playlists.map { pl ->
                 pl.copy(itemIds = pl.itemIds.filterNot { it in ids })
             }
-            val updated = syncItemsFromFiles(
-                current.copy(
-                    files = current.files.filterNot { it.id in ids },
-                    recycleBin = newRecycled + current.recycleBin,
-                    playlists = updatedPlaylists,
-                    hashCache = current.hashCache.filterKeys { it !in ids },
-                    cacheBytes = cacheTotalBytes()
-                )
+            val updated = current.copy(
+                items = current.items.filterNot { it.id in ids },
+                files = current.files.filterNot { it.id in ids },
+                playlists = updatedPlaylists,
+                recycleBin = current.recycleBin + addedRecycled,
+                cacheBytes = thumbnailCache.cacheSizeBytes() + storage.tempFilesSizeBytes()
             )
             savePayload(updated)
             _state.value = updated
@@ -985,63 +1085,63 @@ class LibraryRepository(private val context: Context) {
     suspend fun restoreFromRecycleBin(recycleIds: Set<String>): Int = withContext(Dispatchers.IO) {
         mutex.withLock {
             val current = _state.value
-            val validFolderIds = current.folders.map { it.id }.toHashSet()
             val toRestore = current.recycleBin.filter { it.id in recycleIds }
             if (toRestore.isEmpty()) return@withLock 0
 
+            val validFolderIds = current.folders.map { it.id }.toHashSet()
             val occupiedByFolder = current.files
                 .groupBy { it.folderId }
-                .mapValues { (_, list) -> list.map { it.name }.toMutableList() }
+                .mapValues { (_, list) -> list.map { it.name.lowercase(Locale.ROOT) }.toMutableSet() }
                 .toMutableMap()
 
-            val restoredEntries = mutableListOf<FileEntry>()
-            val processedRecycleIds = mutableSetOf<String>()
+            val restoredFiles = mutableListOf<FileEntry>()
+            val restoredItems = mutableListOf<MediaItem>()
+            val restoredRecIds = HashSet<String>()
 
             for (rec in toRestore) {
-                val targetFolderId = if (rec.originalFolderId in validFolderIds) {
-                    rec.originalFolderId
-                } else {
-                    ROOT_FOLDER_ID
+                val targetFolderId = if (rec.originalFolderId in validFolderIds) rec.originalFolderId else ROOT_FOLDER_ID
+                val occupied = occupiedByFolder.getOrPut(targetFolderId) { mutableSetOf() }
+                val resolvedName = disambiguateFileName(rec.entry.name, occupied)
+                occupied.add(resolvedName.lowercase(Locale.ROOT))
+
+                val targetStoredName = rec.entry.storedName.ifBlank {
+                    val ext = FileTypeRegistry.extensionOf(rec.entry.name).ifBlank { "bin" }
+                    "${rec.entry.id}.$ext"
                 }
-                val ext = rec.recycledFileName.substringAfterLast('.', FileTypeRegistry.extensionOf(rec.entry.name).ifBlank { "bin" })
-                val targetStoredName = rec.entry.storedName.takeIf { it.isNotBlank() } ?: "${rec.entry.id}.$ext"
-                if (storage.restoreFileFromRecycleBin(rec.recycledFileName, targetStoredName)) {
-                    val occupied = occupiedByFolder.getOrPut(targetFolderId) { mutableListOf() }
-                    val safeName = availableFileName(rec.entry.name, occupied)
-                    occupied.add(safeName)
-                    restoredEntries.add(
-                        rec.entry.copy(
-                            storedName = targetStoredName,
-                            folderId = targetFolderId,
-                            name = safeName
-                        )
-                    )
-                    processedRecycleIds.add(rec.id)
+                val restoredSize = try {
+                    storage.restoreEntryFromRecycleBin(rec, targetStoredName)
+                } catch (_: Exception) {
+                    continue
                 }
+                val restoredEntry = rec.entry.copy(
+                    name = resolvedName,
+                    storedName = targetStoredName,
+                    folderId = targetFolderId,
+                    sizeBytes = restoredSize
+                )
+                restoredFiles.add(restoredEntry)
+                restoredEntry.toMediaItemOrNull()?.let { restoredItems.add(it) }
+                restoredRecIds.add(rec.id)
             }
 
-            if (processedRecycleIds.isNotEmpty()) {
-                val updated = syncItemsFromFiles(
-                    current.copy(
-                        files = current.files + restoredEntries,
-                        recycleBin = current.recycleBin.filterNot { it.id in processedRecycleIds }
-                    )
+            if (restoredRecIds.isNotEmpty()) {
+                val updated = current.copy(
+                    items = current.items + restoredItems,
+                    files = current.files + restoredFiles,
+                    recycleBin = current.recycleBin.filterNot { it.id in restoredRecIds }
                 )
                 savePayload(updated)
                 _state.value = updated
             }
-            restoredEntries.size
+            restoredRecIds.size
         }
     }
 
-    suspend fun deletePermanentlyFromRecycleBin(recycleIds: Set<String>) = withContext(Dispatchers.IO) {
+    suspend fun deleteFromRecycleBinPermanently(recycleIds: Set<String>) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val current = _state.value
-            for (rec in current.recycleBin) {
-                if (rec.id in recycleIds) {
-                    storage.deleteRecycleFile(rec.recycledFileName)
-                }
-            }
+            val toDelete = current.recycleBin.filter { it.id in recycleIds }
+            toDelete.forEach { storage.deleteRecycledFile(it.recycledFileName) }
             val updated = current.copy(
                 recycleBin = current.recycleBin.filterNot { it.id in recycleIds }
             )
@@ -1053,9 +1153,7 @@ class LibraryRepository(private val context: Context) {
     suspend fun emptyRecycleBin() = withContext(Dispatchers.IO) {
         mutex.withLock {
             val current = _state.value
-            for (rec in current.recycleBin) {
-                storage.deleteRecycleFile(rec.recycledFileName)
-            }
+            current.recycleBin.forEach { storage.deleteRecycledFile(it.recycledFileName) }
             val updated = current.copy(recycleBin = emptyList())
             savePayload(updated)
             _state.value = updated
@@ -1065,11 +1163,6 @@ class LibraryRepository(private val context: Context) {
     fun collectScanCandidates(): List<ScannedFileCandidate> {
         val current = _state.value
         return current.files.map { entry ->
-            val pathLabel = if (entry.isLinkedExternal) {
-                "SAF · ${current.folderPath(entry.folderId).joinToString(" / ") { it.name }.ifBlank { "External" }}"
-            } else {
-                current.folderPath(entry.folderId).joinToString(" / ") { it.name }.ifBlank { "Library" }
-            }
             ScannedFileCandidate(
                 id = entry.id,
                 name = entry.name,
@@ -1077,7 +1170,7 @@ class LibraryRepository(private val context: Context) {
                 mimeType = entry.mimeType,
                 sizeBytes = entry.sizeBytes,
                 modifiedAt = entry.modifiedAt.takeIf { it > 0L } ?: entry.addedAt,
-                locationLabel = pathLabel,
+                locationLabel = folderPathLabel(entry.folderId, current.folders),
                 libraryFileId = entry.id,
                 localFilePath = storage.resolveLocalFile(entry)?.absolutePath,
                 externalUriString = entry.externalUri,
@@ -1089,21 +1182,9 @@ class LibraryRepository(private val context: Context) {
     suspend fun saveDuplicateScanOutput(output: DuplicateScanOutput) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val current = _state.value
-            val updatedFiles = current.files.map { entry ->
-                val cached = output.updatedHashCache[entry.id]
-                if (cached != null && entry.contentHash != cached.sha256) {
-                    entry.copy(contentHash = cached.sha256)
-                } else {
-                    entry
-                }
-            }
-            val updatedHistory = (listOf(output.historyEntry) + current.duplicateHistory).take(30)
-            val updated = syncItemsFromFiles(
-                current.copy(
-                    files = updatedFiles,
-                    hashCache = output.updatedHashCache,
-                    duplicateHistory = updatedHistory
-                )
+            val updated = current.copy(
+                hashCache = output.updatedHashCache,
+                duplicateHistory = (listOf(output.historyEntry) + current.duplicateHistory).take(25)
             )
             savePayload(updated)
             _state.value = updated
@@ -1112,127 +1193,123 @@ class LibraryRepository(private val context: Context) {
 
     suspend fun extractArchiveIntoLibrary(
         archiveUri: Uri,
-        targetFolderId: String,
-        conflictStrategy: ArchiveConflictStrategy,
+        targetFolderId: String = ROOT_FOLDER_ID,
+        conflictStrategy: ArchiveConflictStrategy = ArchiveConflictStrategy.RENAME,
         onProgress: (ArchiveProgress) -> Unit = {}
     ): ImportSummary = withContext(Dispatchers.IO) {
-        val tempExtractDir = File(context.cacheDir, "zip_extract_${newId("ext")}").apply {
-            deleteRecursively()
+        val stagingDir = File(context.cacheDir, "extract_staging_${UUID.randomUUID().toString().take(8)}").apply {
             mkdirs()
         }
         try {
-            val result = archiveManager.extractZipToDirectory(
+            val extractResult = archiveManager.extractZipToDirectory(
                 uri = archiveUri,
-                destDir = tempExtractDir,
-                conflictStrategy = conflictStrategy,
+                destDir = stagingDir,
+                conflictStrategy = ArchiveConflictStrategy.RENAME,
                 onProgress = onProgress
             )
-            if (result.extractedFiles.isEmpty()) {
-                return@withContext ImportSummary(0, result.skippedCount, emptyList())
+            if (extractResult.extractedFiles.isEmpty()) {
+                return@withContext ImportSummary(0, extractResult.skippedCount, emptyList())
             }
-            val resolvedFolder = mutex.withLock {
-                val cur = _state.value
-                if (cur.folders.any { it.id == targetFolderId }) targetFolderId else ROOT_FOLDER_ID
-            }
-            var importedCount = 0
-            var skippedCount = result.skippedCount
-            val issues = mutableListOf<ImportIssue>()
-            val newlyCreated = mutableListOf<FileEntry>()
-            val replaceIds = mutableSetOf<String>()
+            val current = mutex.withLock { _state.value }
+            val resolvedFolder = if (current.folders.any { it.id == targetFolderId }) targetFolderId else ROOT_FOLDER_ID
+            val existingByName = current.files
+                .filter { it.folderId == resolvedFolder }
+                .associateBy { it.name.lowercase(Locale.ROOT) }
+                .toMutableMap()
 
-            mutex.withLock {
-                val cur = _state.value
-                val destByLowerName = cur.files
-                    .filter { it.folderId == resolvedFolder }
-                    .associateBy { it.name.lowercase(Locale.ROOT) }
-                val occupiedNames = cur.files
-                    .filter { it.folderId == resolvedFolder }
-                    .map { it.name }
-                    .toMutableList()
+            val toRemoveIds = mutableSetOf<String>()
+            val addedFiles = mutableListOf<FileEntry>()
+            val addedItems = mutableListOf<MediaItem>()
+            var skipped = 0
+            val now = System.currentTimeMillis()
 
-                for (extracted in result.extractedFiles) {
-                    currentCoroutineContext().ensureActive()
-                    val rawName = extracted.name
-                    val existing = destByLowerName[rawName.lowercase(Locale.ROOT)]
-                    if (existing != null && conflictStrategy == ArchiveConflictStrategy.SKIP) {
-                        skippedCount++
+            for (extracted in extractResult.extractedFiles) {
+                currentCoroutineContext().ensureActive()
+                val rawName = extracted.name
+                val existing = existingByName[rawName.lowercase(Locale.ROOT)]
+                val finalName = when {
+                    existing == null -> rawName
+                    conflictStrategy == ArchiveConflictStrategy.SKIP -> {
+                        skipped++
                         continue
                     }
-                    if (existing != null && conflictStrategy == ArchiveConflictStrategy.OVERWRITE) {
-                        replaceIds.add(existing.id)
-                        if (!existing.isLinkedExternal) {
-                            storage.deleteEntryFile(existing.storedName)
-                        }
+                    conflictStrategy == ArchiveConflictStrategy.OVERWRITE -> {
+                        toRemoveIds.add(existing.id)
+                        rawName
                     }
-                    val finalName = when {
-                        existing == null -> {
-                            val unique = availableFileName(rawName, occupiedNames)
-                            occupiedNames.add(unique)
-                            unique
-                        }
-                        conflictStrategy == ArchiveConflictStrategy.OVERWRITE -> rawName
-                        else -> {
-                            val unique = availableFileName(rawName, occupiedNames)
-                            occupiedNames.add(unique)
-                            unique
-                        }
-                    }
-                    val typeInfo = FileTypeRegistry.classify(finalName)
-                    val id = newId("zipf")
-                    val ext = typeInfo.extension.ifBlank { "bin" }
-                    val storedName = "$id.$ext"
-                    try {
-                        val isMedia = typeInfo.category == FileCategory.VIDEO || typeInfo.category == FileCategory.AUDIO
-                        val stored = storage.saveEntryFromUri(
-                            uri = Uri.fromFile(extracted),
-                            storedName = storedName,
-                            extractMediaMeta = isMedia,
-                            targetDir = storage.libraryDir
-                        )
-                        val now = System.currentTimeMillis()
-                        newlyCreated.add(
-                            FileEntry(
-                                id = id,
-                                name = finalName,
-                                storedName = storedName,
-                                category = typeInfo.category,
-                                mimeType = stored.metadata.mimeType ?: typeInfo.mimeType,
-                                sizeBytes = stored.sizeBytes,
-                                durationMs = stored.metadata.durationMs,
-                                folderId = resolvedFolder,
-                                addedAt = now,
-                                createdAt = now,
-                                modifiedAt = now,
-                                contentHash = stored.contentHash,
-                                title = stored.metadata.title,
-                                artist = stored.metadata.artist,
-                                album = stored.metadata.album,
-                                videoWidth = stored.metadata.videoWidth,
-                                videoHeight = stored.metadata.videoHeight
-                            )
-                        )
-                        importedCount++
-                    } catch (e: Exception) {
-                        storage.deleteEntryFile(storedName)
-                        issues.add(ImportIssue(rawName, e.message ?: "Failed to save extracted file."))
-                    }
+                    else -> disambiguateFileName(rawName, existingByName.keys)
                 }
+                val typeInfo = FileTypeRegistry.classify(finalName)
+                val kind = mediaKindForName(finalName)
+                val id = newId(if (kind != null) "media" else "file")
+                val ext = FileTypeRegistry.extensionOf(finalName).ifBlank { "bin" }
+                val storedName = "$id.$ext"
+                val stored = if (kind != null) {
+                    storage.saveFromUri(Uri.fromFile(extracted), storedName)
+                } else {
+                    storage.saveLibraryFileFromUri(Uri.fromFile(extracted), storedName)
+                }
+                val entry = FileEntry(
+                    id = id,
+                    name = finalName,
+                    storedName = storedName,
+                    category = typeInfo.category,
+                    mimeType = stored.metadata.mimeType ?: typeInfo.mimeType,
+                    sizeBytes = stored.sizeBytes,
+                    durationMs = stored.metadata.durationMs,
+                    folderId = resolvedFolder,
+                    addedAt = now,
+                    createdAt = now,
+                    modifiedAt = now,
+                    contentHash = stored.contentHash,
+                    title = stored.metadata.title,
+                    artist = stored.metadata.artist,
+                    album = stored.metadata.album,
+                    videoWidth = stored.metadata.videoWidth,
+                    videoHeight = stored.metadata.videoHeight
+                )
+                existingByName[finalName.lowercase(Locale.ROOT)] = entry
+                addedFiles.add(entry)
+                if (kind != null) {
+                    addedItems.add(
+                        MediaItem(
+                            id = id,
+                            name = finalName,
+                            storedName = storedName,
+                            kind = kind,
+                            sizeBytes = stored.sizeBytes,
+                            durationMs = stored.metadata.durationMs,
+                            folderId = resolvedFolder,
+                            addedAt = now,
+                            contentHash = stored.contentHash,
+                            title = stored.metadata.title,
+                            artist = stored.metadata.artist,
+                            album = stored.metadata.album,
+                            mimeType = stored.metadata.mimeType,
+                            videoWidth = stored.metadata.videoWidth,
+                            videoHeight = stored.metadata.videoHeight
+                        )
+                    )
+                }
+            }
 
-                if (newlyCreated.isNotEmpty() || replaceIds.isNotEmpty()) {
-                    val remaining = cur.files.filterNot { it.id in replaceIds }
-                    val updated = syncItemsFromFiles(cur.copy(files = remaining + newlyCreated))
+            if (toRemoveIds.isNotEmpty()) {
+                deleteItems(toRemoveIds)
+            }
+            if (addedFiles.isNotEmpty()) {
+                mutex.withLock {
+                    val latest = _state.value
+                    val updated = latest.copy(
+                        items = latest.items + addedItems,
+                        files = latest.files + addedFiles
+                    )
                     savePayload(updated)
                     _state.value = updated
                 }
             }
-
-            ImportSummary(
-                importedCount = importedCount,
-                skippedDuplicates = skippedCount,
-                issues = issues
-            )
+            ImportSummary(importedCount = addedFiles.size, skippedDuplicates = skipped, issues = emptyList())
         } finally {
-            tempExtractDir.deleteRecursively()
+            stagingDir.deleteRecursively()
         }
     }
 
@@ -1243,28 +1320,33 @@ class LibraryRepository(private val context: Context) {
         onProgress: (ArchiveProgress) -> Unit = {}
     ): FileEntry = withContext(Dispatchers.IO) {
         val current = mutex.withLock { _state.value }
-        val trimmed = archiveName.trim().ifEmpty { "archive" }
-        val zipDisplayBase = if (trimmed.lowercase(Locale.ROOT).endsWith(".zip")) trimmed else "$trimmed.zip"
         val resolvedFolder = if (current.folders.any { it.id == targetFolderId }) targetFolderId else ROOT_FOLDER_ID
-        val occupied = current.files.filter { it.folderId == resolvedFolder }.map { it.name }
-        val finalName = availableFileName(zipDisplayBase, occupied)
-
-        val sources = entryIds.mapNotNull { eid ->
-            val entry = current.files.find { it.id == eid } ?: return@mapNotNull null
-            val uri = storage.resolveFileUri(entry) ?: return@mapNotNull null
+        val selectedEntries = current.files.filter { it.id in entryIds }
+        if (selectedEntries.isEmpty()) {
+            throw IllegalArgumentException("Select at least one file to compress.")
+        }
+        val sources = selectedEntries.mapNotNull { entry ->
+            val uri = storage.uriForEntry(entry) ?: return@mapNotNull null
             entry.name to uri
         }
         if (sources.isEmpty()) {
-            throw IllegalStateException("None of the selected files are readable for compression.")
+            throw IllegalStateException("Selected files could not be read.")
         }
-
+        val baseTrimmed = archiveName.trim().ifBlank { "Archive" }
+            .replace('/', '_').replace('\\', '_')
+        val desiredName = if (baseTrimmed.lowercase(Locale.ROOT).endsWith(".zip")) baseTrimmed else "$baseTrimmed.zip"
+        val occupied = current.files
+            .filter { it.folderId == resolvedFolder }
+            .map { it.name.lowercase(Locale.ROOT) }
+            .toHashSet()
+        val finalName = disambiguateFileName(desiredName, occupied)
         val id = newId("zip")
         val storedName = "$id.zip"
-        val outputFile = storage.libraryFileFor(storedName)
-        val sizeBytes = archiveManager.createZipFromSources(sources, outputFile, onProgress)
-        val sha256 = storage.computeSha256ForFile(outputFile)
+        val outFile = storage.libraryFileFor(storedName)
+        val sizeBytes = archiveManager.createZipFromSources(sources, outFile, onProgress)
+        val hash = storage.computeSha256ForFile(outFile)
         val now = System.currentTimeMillis()
-        val entry = FileEntry(
+        val zipEntry = FileEntry(
             id = id,
             name = finalName,
             storedName = storedName,
@@ -1275,55 +1357,49 @@ class LibraryRepository(private val context: Context) {
             addedAt = now,
             createdAt = now,
             modifiedAt = now,
-            contentHash = sha256
+            contentHash = hash
         )
-
         mutex.withLock {
             val latest = _state.value
-            val updatedCache = if (sha256 != null) {
-                latest.hashCache + (id to CachedFileHash(sizeBytes, now, sha256))
-            } else {
-                latest.hashCache
-            }
-            val updated = syncItemsFromFiles(
-                latest.copy(
-                    files = latest.files + entry,
-                    hashCache = updatedCache
-                )
-            )
+            val updated = latest.copy(files = latest.files + zipEntry)
             savePayload(updated)
             _state.value = updated
         }
-        entry
+        zipEntry
     }
 
     suspend fun listSafDirectory(treeUri: Uri, dirUri: Uri = treeUri): List<SafDocumentNode> = withContext(Dispatchers.IO) {
-        val treeUriString = treeUri.toString()
-        val doc = if (dirUri == treeUri) {
-            DocumentFile.fromTreeUri(context, treeUri)
+        val treeDoc = DocumentFile.fromTreeUri(context, treeUri)
+        if (treeDoc == null || !treeDoc.exists() || !treeDoc.canRead()) {
+            throw SecurityException("Folder access permission is unavailable or revoked.")
+        }
+        val targetDoc = if (dirUri == treeUri) {
+            treeDoc
         } else {
-            DocumentFile.fromTreeUri(context, dirUri) ?: DocumentFile.fromSingleUri(context, dirUri)
+            DocumentFile.fromTreeUri(context, dirUri) ?: treeDoc
         }
-        if (doc == null || !doc.exists() || !doc.canRead()) {
-            throw SecurityException("SAF folder permission revoked or folder is no longer accessible.")
+        if (!targetDoc.canRead()) {
+            throw SecurityException("Cannot read selected external directory.")
         }
-        doc.listFiles().mapNotNull { child ->
-            val name = child.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val isDir = child.isDirectory
-            val info = if (isDir) null else FileTypeRegistry.classify(name, child.type)
-            SafDocumentNode(
-                uriString = child.uri.toString(),
-                treeUriString = treeUriString,
-                name = name,
-                isDirectory = isDir,
-                sizeBytes = if (isDir) 0L else child.length().coerceAtLeast(0L),
-                modifiedAt = child.lastModified().coerceAtLeast(0L),
-                mimeType = child.type ?: info?.mimeType,
-                category = info?.category ?: FileCategory.OTHER,
-                canWrite = child.canWrite(),
-                canDelete = child.canWrite()
-            )
-        }.sortedWith(compareBy<SafDocumentNode> { !it.isDirectory }.thenBy { it.name.lowercase(Locale.ROOT) })
+        targetDoc.listFiles()
+            .mapNotNull { doc ->
+                val docName = doc.name ?: return@mapNotNull null
+                val mime = doc.type
+                val category = if (doc.isDirectory) FileCategory.OTHER else FileTypeRegistry.classify(docName, mime).category
+                SafDocumentNode(
+                    uriString = doc.uri.toString(),
+                    treeUriString = treeUri.toString(),
+                    name = docName,
+                    isDirectory = doc.isDirectory,
+                    sizeBytes = if (doc.isDirectory) 0L else doc.length().coerceAtLeast(0L),
+                    modifiedAt = doc.lastModified().coerceAtLeast(0L),
+                    mimeType = mime,
+                    category = category,
+                    canWrite = doc.canWrite(),
+                    canDelete = doc.canWrite()
+                )
+            }
+            .sortedWith(compareBy<SafDocumentNode> { !it.isDirectory }.thenBy { it.name.lowercase(Locale.ROOT) })
     }
 
     suspend fun createSafSubfolder(parentUri: Uri, treeUri: Uri, name: String) = withContext(Dispatchers.IO) {
@@ -1331,15 +1407,13 @@ class LibraryRepository(private val context: Context) {
         if (trimmed.isEmpty() || trimmed.contains('/') || trimmed.contains('\\')) {
             throw IllegalArgumentException("Enter a valid folder name.")
         }
-        val parent = (if (parentUri == treeUri) {
-            DocumentFile.fromTreeUri(context, treeUri)
-        } else {
-            DocumentFile.fromTreeUri(context, parentUri) ?: DocumentFile.fromSingleUri(context, parentUri)
-        }) ?: throw SecurityException("Cannot access parent folder.")
-        if (!parent.canWrite()) {
-            throw SecurityException("Write permission was not granted for this external folder.")
+        val parentDoc = (if (parentUri == treeUri) DocumentFile.fromTreeUri(context, treeUri) else DocumentFile.fromTreeUri(context, parentUri))
+            ?: throw SecurityException("Cannot access parent folder.")
+        if (!parentDoc.canWrite()) {
+            throw SecurityException("External folder is read-only.")
         }
-        parent.createDirectory(trimmed) ?: throw IllegalStateException("Storage provider rejected folder creation.")
+        parentDoc.createDirectory(trimmed)
+            ?: throw IllegalStateException("Could not create folder $trimmed.")
     }
 
     suspend fun renameSafDocument(docUri: Uri, newName: String) = withContext(Dispatchers.IO) {
@@ -1348,20 +1422,21 @@ class LibraryRepository(private val context: Context) {
             throw IllegalArgumentException("Enter a valid name.")
         }
         val doc = DocumentFile.fromSingleUri(context, docUri)
-            ?: throw SecurityException("Cannot access external item.")
-        if (!doc.canWrite()) {
-            throw SecurityException("Provider does not permit renaming this item.")
-        }
-        if (!doc.renameTo(trimmed)) {
-            throw IllegalStateException("Storage provider could not rename this item.")
+            ?: throw SecurityException("Cannot access selected external document.")
+        val renamed = doc.renameTo(trimmed)
+        if (!renamed) {
+            throw IllegalStateException("External storage provider rejected rename.")
         }
     }
 
     suspend fun deleteSafDocument(docUri: Uri) = withContext(Dispatchers.IO) {
-        val doc = DocumentFile.fromSingleUri(context, docUri)
-            ?: throw SecurityException("Cannot access external item.")
-        if (!doc.delete()) {
-            throw IllegalStateException("Storage provider could not delete this item.")
+        val deleted = try {
+            DocumentsContract.deleteDocument(context.contentResolver, docUri)
+        } catch (_: Exception) {
+            DocumentFile.fromSingleUri(context, docUri)?.delete() ?: false
+        }
+        if (!deleted) {
+            throw IllegalStateException("Could not delete item on external storage.")
         }
     }
 
@@ -1424,7 +1499,7 @@ class LibraryRepository(private val context: Context) {
         }
     }
 
-    private suspend fun collectTreeUris(
+    private suspend fun collectTreeMediaUris(
         dir: DocumentFile,
         depth: Int,
         counter: IntArray,
@@ -1441,16 +1516,17 @@ class LibraryRepository(private val context: Context) {
                 throw IllegalStateException("The selected folder contains too many entries.")
             }
             if (entry.isDirectory) {
-                collectTreeUris(entry, depth + 1, counter, out)
+                collectTreeMediaUris(entry, depth + 1, counter, out)
             } else if (entry.isFile) {
-                if (!entry.name.isNullOrBlank()) {
+                val name = entry.name ?: continue
+                if (mediaKindForName(name) != null) {
                     out.add(entry.uri)
                 }
             }
         }
     }
 
-    private suspend fun collectTreeDocs(
+    private suspend fun collectTreeMediaDocs(
         dir: DocumentFile,
         depth: Int,
         counter: IntArray,
@@ -1467,9 +1543,10 @@ class LibraryRepository(private val context: Context) {
                 throw IllegalStateException("The selected folder contains too many entries.")
             }
             if (entry.isDirectory) {
-                collectTreeDocs(entry, depth + 1, counter, out)
+                collectTreeMediaDocs(entry, depth + 1, counter, out)
             } else if (entry.isFile) {
-                if (!entry.name.isNullOrBlank()) {
+                val name = entry.name ?: continue
+                if (mediaKindForName(name) != null) {
                     out.add(entry)
                 }
             }
@@ -1481,22 +1558,22 @@ class LibraryRepository(private val context: Context) {
         val userPrefs = loadUserPreferences()
 
         var migratedFromV1 = false
+        var v1ItemsMeta: List<MediaItem> = emptyList()
         val payloadV2 = try {
-            when {
-                metadataFileV2.exists() -> {
-                    json.decodeFromString<PersistedLibraryPayloadV2>(metadataFileV2.readText())
-                }
-                metadataFileV1.exists() -> {
-                    migratedFromV1 = true
-                    val v1 = json.decodeFromString<PersistedLibraryPayload>(metadataFileV1.readText())
-                    PersistedLibraryPayloadV2(
-                        files = v1.items.map { FileEntry.fromMediaItem(it) },
-                        folders = v1.folders,
-                        playlists = v1.playlists,
-                        linkedFolders = v1.linkedFolders
-                    )
-                }
-                else -> PersistedLibraryPayloadV2()
+            if (v2MetadataFile.exists()) {
+                json.decodeFromString<PersistedLibraryPayloadV2>(v2MetadataFile.readText())
+            } else if (metadataFile.exists()) {
+                migratedFromV1 = true
+                val v1 = json.decodeFromString<PersistedLibraryPayload>(metadataFile.readText())
+                v1ItemsMeta = v1.items
+                PersistedLibraryPayloadV2(
+                    files = v1.items.map { FileEntry.fromMediaItem(it) },
+                    folders = v1.folders,
+                    playlists = v1.playlists,
+                    linkedFolders = v1.linkedFolders
+                )
+            } else {
+                PersistedLibraryPayloadV2()
             }
         } catch (_: Exception) {
             PersistedLibraryPayloadV2()
@@ -1512,19 +1589,33 @@ class LibraryRepository(private val context: Context) {
             val resolvedFolderId = if (entry.folderId in validFolderIds) entry.folderId else ROOT_FOLDER_ID
             if (entry.isLinkedExternal) {
                 entry.copy(folderId = resolvedFolderId)
-            } else if (storage.hasEntryFile(entry.storedName)) {
+            } else if (storage.hasEntryFile(entry)) {
                 entry.copy(folderId = resolvedFolderId)
             } else {
                 null
             }
         }
 
-        val verifiedRecycleBin = payloadV2.recycleBin.filter { rec ->
-            storage.recycleFileFor(rec.recycledFileName).exists()
+        val v1ById = v1ItemsMeta.associateBy { it.id }
+        val verifiedItems = verifiedFiles.mapNotNull { entry ->
+            val v1Meta = v1ById[entry.id]
+            entry.toMediaItemOrNull()?.let { base ->
+                if (v1Meta != null) {
+                    base.copy(
+                        title = v1Meta.title,
+                        artist = v1Meta.artist,
+                        album = v1Meta.album,
+                        mimeType = v1Meta.mimeType,
+                        videoWidth = v1Meta.videoWidth,
+                        videoHeight = v1Meta.videoHeight
+                    )
+                } else {
+                    base
+                }
+            }
         }
 
-        val verifiedItems = verifiedFiles.mapNotNull { it.toMediaItemOrNull() }
-        val validItemIds = verifiedItems.map { it.id }.toHashSet()
+        val validItemIds = verifiedFiles.map { it.id }.toHashSet()
         val verifiedPlaylists = payloadV2.playlists.map { pl ->
             pl.copy(itemIds = pl.itemIds.filter { it in validItemIds })
         }
@@ -1536,33 +1627,28 @@ class LibraryRepository(private val context: Context) {
         val verifiedLinked = payloadV2.linkedFolders.map { linked ->
             linked.copy(permissionLost = linked.uri !in persistedUris)
         }
+        val verifiedRecycle = payloadV2.recycleBin.filter {
+            storage.recycleFileFor(it.recycledFileName).exists()
+        }
 
         val state = LibraryState(
             ready = true,
             items = verifiedItems,
+            files = verifiedFiles,
             folders = normalizedFolders,
             playlists = verifiedPlaylists,
             linkedFolders = verifiedLinked,
+            recycleBin = verifiedRecycle,
+            hashCache = payloadV2.hashCache,
+            duplicateHistory = payloadV2.duplicateHistory,
             themeMode = savedTheme,
             preferences = userPrefs,
-            cacheBytes = cacheTotalBytes(),
-            files = verifiedFiles,
-            recycleBin = verifiedRecycleBin,
-            hashCache = payloadV2.hashCache,
-            duplicateHistory = payloadV2.duplicateHistory
+            cacheBytes = thumbnailCache.cacheSizeBytes() + storage.tempFilesSizeBytes()
         )
-        if (migratedFromV1 || verifiedFiles.size != payloadV2.files.size || verifiedRecycleBin.size != payloadV2.recycleBin.size) {
+        if (migratedFromV1 || verifiedFiles.size != payloadV2.files.size || verifiedRecycle.size != payloadV2.recycleBin.size) {
             savePayload(state)
         }
         return state
-    }
-
-    private fun syncItemsFromFiles(state: LibraryState): LibraryState {
-        return state.copy(items = state.files.mapNotNull { it.toMediaItemOrNull() })
-    }
-
-    private fun cacheTotalBytes(): Long {
-        return thumbnailCache.cacheSizeBytes() + storage.tempFilesSizeBytes()
     }
 
     private fun loadUserPreferences(): UserPreferences {
@@ -1647,20 +1733,6 @@ class LibraryRepository(private val context: Context) {
         return if (dot <= 0) "$name copy" else "${name.substring(0, dot)} copy${name.substring(dot)}"
     }
 
-    private fun availableFileName(desired: String, existingNames: Collection<String>): String {
-        val lowerExisting = existingNames.map { it.lowercase(Locale.ROOT) }.toHashSet()
-        if (desired.lowercase(Locale.ROOT) !in lowerExisting) return desired
-        val dot = desired.lastIndexOf('.')
-        val base = if (dot > 0) desired.substring(0, dot) else desired
-        val ext = if (dot > 0) desired.substring(dot) else ""
-        var suffix = 2
-        while (true) {
-            val candidate = "$base ($suffix)$ext"
-            if (candidate.lowercase(Locale.ROOT) !in lowerExisting) return candidate
-            suffix++
-        }
-    }
-
     private fun availableFolderName(
         name: String,
         parentId: String,
@@ -1681,9 +1753,35 @@ class LibraryRepository(private val context: Context) {
         return candidate
     }
 
+    private fun disambiguateFileName(name: String, occupiedLower: Set<String>): String {
+        if (name.lowercase(Locale.ROOT) !in occupiedLower) return name
+        val dot = name.lastIndexOf('.')
+        val base = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        var suffix = 2
+        while (true) {
+            val candidate = "$base ($suffix)$ext"
+            if (candidate.lowercase(Locale.ROOT) !in occupiedLower) return candidate
+            suffix++
+        }
+    }
+
+    private fun folderPathLabel(folderId: String, folders: List<LibraryFolder>): String {
+        val byId = folders.associateBy { it.id }
+        var current = byId[folderId] ?: return "Library"
+        val chain = mutableListOf<String>()
+        val visited = HashSet<String>()
+        while (visited.add(current.id)) {
+            chain.add(current.name)
+            if (current.id == ROOT_FOLDER_ID) break
+            current = byId[current.parentId ?: ROOT_FOLDER_ID] ?: break
+        }
+        return chain.reversed().joinToString(" / ").ifBlank { "Library" }
+    }
+
     private fun savePayload(state: LibraryState) {
         try {
-            val payloadV2 = PersistedLibraryPayloadV2(
+            val payload = PersistedLibraryPayloadV2(
                 files = state.files,
                 folders = state.folders.filter { it.id != ROOT_FOLDER_ID },
                 playlists = state.playlists,
@@ -1692,11 +1790,15 @@ class LibraryRepository(private val context: Context) {
                 hashCache = state.hashCache,
                 duplicateHistory = state.duplicateHistory
             )
-            val temp = File(context.filesDir, "$LIBRARY_FILE_NAME_V2.tmp")
-            temp.writeText(json.encodeToString(payloadV2))
-            if (metadataFileV2.exists()) metadataFileV2.delete()
-            if (!temp.renameTo(metadataFileV2)) {
-                temp.copyTo(metadataFileV2, overwrite = true)
+            val temp = File(context.filesDir, "$LIBRARY_V2_FILE_NAME.tmp")
+            val bytes = json.encodeToString(payload).toByteArray(Charsets.UTF_8)
+            FileOutputStream(temp).use { out ->
+                out.write(bytes)
+                out.fd.sync()
+            }
+            if (v2MetadataFile.exists()) v2MetadataFile.delete()
+            if (!temp.renameTo(v2MetadataFile)) {
+                temp.copyTo(v2MetadataFile, overwrite = true)
                 temp.delete()
             }
         } catch (_: Exception) {
@@ -1723,8 +1825,8 @@ class LibraryRepository(private val context: Context) {
         private const val PREF_SUB_SIZE = "pd_sub_size"
         private const val PREF_SUB_POSITION = "pd_sub_position"
         private const val PREF_SUB_STYLE = "pd_sub_style"
-        private const val LIBRARY_FILE_NAME_V1 = "pd_player_library_v1.json"
-        private const val LIBRARY_FILE_NAME_V2 = "pd_player_library_v2.json"
+        private const val LIBRARY_FILE_NAME = "pd_player_library_v1.json"
+        private const val LIBRARY_V2_FILE_NAME = "pd_player_library_v2.json"
         private const val MAX_FOLDER_DEPTH = 64
         private const val MAX_FOLDER_ENTRIES = 20_000
     }

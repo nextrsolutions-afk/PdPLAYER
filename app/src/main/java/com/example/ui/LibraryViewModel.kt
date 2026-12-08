@@ -449,7 +449,7 @@ class LibraryViewModel internal constructor(
 
     fun deletePermanentlyFromRecycleBin(recycleIds: Set<String>) {
         runLibraryAction {
-            repository.deletePermanentlyFromRecycleBin(recycleIds)
+            repository.deleteFromRecycleBinPermanently(recycleIds)
             _toastMessage.value = "Permanently deleted."
         }
     }
@@ -463,7 +463,7 @@ class LibraryViewModel internal constructor(
 
     fun savePdfState(fileId: String, page: Int, bookmarks: List<Int>) {
         viewModelScope.launch {
-            repository.updatePdfReadingState(fileId, page, bookmarks)
+            repository.savePdfReadingState(fileId, page, bookmarks)
         }
     }
 

@@ -228,6 +228,7 @@ fun FileManagerScreen(
 
     val visibleEntries = remember(
         state.files,
+        state.items,
         state.playlists,
         foldersMode,
         playlistsMode,
@@ -241,15 +242,13 @@ fun FileManagerScreen(
     ) {
         val base = when {
             playlistsMode && activePlaylist != null -> {
-                val byId = state.files.associateBy { it.id }
+                val byId = state.effectiveFiles.associateBy { it.id }
                 activePlaylist.itemIds.mapNotNull { byId[it] }
             }
             playlistsMode -> emptyList()
             foldersMode -> state.filesFor(folderId = folderId ?: ROOT_FOLDER_ID)
             folderId != null -> state.filesFor(folderId = folderId)
-            view == FileView.RECENT -> state.files
-                .filter { it.lastOpenedAt != null }
-                .sortedByDescending { it.lastOpenedAt ?: 0L }
+            view == FileView.RECENT -> state.filesFor(recentOnly = true)
             view == FileView.FAVORITES -> state.filesFor(favoritesOnly = true)
             else -> state.filesFor()
         }
@@ -818,7 +817,7 @@ fun FileManagerScreen(
                             key = { "g_folder_${it.id}" },
                             span = { GridItemSpan(maxLineSpan) }
                         ) { folder ->
-                            val itemCount = state.files.count { it.folderId == folder.id }
+                            val itemCount = state.effectiveFiles.count { it.folderId == folder.id }
                             val subCount = state.childFolders(folder.id).size
                             FolderRowCard(
                                 folder = folder,
@@ -845,13 +844,13 @@ fun FileManagerScreen(
                                         modifier = Modifier.size(56.dp)
                                     )
                                 },
-                                title = if (state.files.isEmpty()) "No imported files yet" else "Nothing here yet",
-                                subtitle = if (state.files.isEmpty()) {
+                                title = if (state.effectiveFiles.isEmpty()) "No imported files yet" else "Nothing here yet",
+                                subtitle = if (state.effectiveFiles.isEmpty()) {
                                     "Add media or documents to make a local library. Imported files stay inside this app."
                                 } else {
                                     "Add a file or choose another section."
                                 },
-                                actionLabel = if (state.files.isEmpty()) "Add files" else null,
+                                actionLabel = if (state.effectiveFiles.isEmpty()) "Add files" else null,
                                 onAction = { onImportClick(ROOT_FOLDER_ID) }
                             )
                         }
@@ -1059,7 +1058,7 @@ fun FileManagerScreen(
                             }
                         } else {
                             items(childFolders, key = { it.id }) { folder ->
-                                val itemCount = state.files.count { it.folderId == folder.id }
+                                val itemCount = state.effectiveFiles.count { it.folderId == folder.id }
                                 val subCount = state.childFolders(folder.id).size
                                 FolderRowCard(
                                     folder = folder,
@@ -1089,13 +1088,13 @@ fun FileManagerScreen(
                                         modifier = Modifier.size(56.dp)
                                     )
                                 },
-                                title = if (state.files.isEmpty()) "No imported files yet" else "Nothing here yet",
-                                subtitle = if (state.files.isEmpty()) {
+                                title = if (state.effectiveFiles.isEmpty()) "No imported files yet" else "Nothing here yet",
+                                subtitle = if (state.effectiveFiles.isEmpty()) {
                                     "Add media or documents to make a local library. Imported files stay inside this app."
                                 } else {
                                     "Add a file or choose another section."
                                 },
-                                actionLabel = if (state.files.isEmpty()) "Add media" else null,
+                                actionLabel = if (state.effectiveFiles.isEmpty()) "Add media" else null,
                                 onAction = { onImportClick(ROOT_FOLDER_ID) }
                             )
                         }
