@@ -99,7 +99,8 @@ fun ConfirmDialog(
     title: String,
     message: String,
     onCancel: () -> Unit,
-    onConfirm: () -> Unit
+    onConfirm: () -> Unit,
+    confirmLabel: String = "Confirm"
 ) {
     AlertDialog(
         onDismissRequest = onCancel,
@@ -128,7 +129,7 @@ fun ConfirmDialog(
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.testTag("confirm_dialog_button")
             ) {
-                Text("Confirm", fontWeight = FontWeight.SemiBold)
+                Text(confirmLabel, fontWeight = FontWeight.SemiBold)
             }
         },
         dismissButton = {
@@ -307,7 +308,7 @@ fun DetailsBottomSheet(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "${if (item.kind == MediaKind.VIDEO) "Video" else "Audio"} · ${formatBytes(item.sizeBytes)}",
+                text = "${item.category.label} · ${formatBytes(item.sizeBytes)}",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

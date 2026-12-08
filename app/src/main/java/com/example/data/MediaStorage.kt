@@ -1,25 +1,41 @@
 package com.example.data
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.example.model.FileCategory
 import com.example.model.MediaItem
+import com.example.model.fileCategoryForName
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
 
+data class ExtractedFileMetadata(
+    val durationMs: Long = 0L,
+    val width: Int = 0,
+    val height: Int = 0,
+    val bitrate: Int = 0,
+    val thumbnailPath: String? = null
+)
+
 data class StoredFileResult(
     val sizeBytes: Long,
-    val durationMs: Long,
-    val contentHash: String
+    val mimeType: String?,
+    val contentHash: String,
+    val metadata: ExtractedFileMetadata
 )
 
 class MediaStorage(private val context: Context) {
 
     private val mediaDir: File
         get() = File(context.filesDir, "media").apply { if (!exists()) mkdirs() }
+
+    private val thumbDir: File
+        get() = File(context.filesDir, "thumbnails").apply { if (!exists()) mkdirs() }
 
     fun fileFor(storedName: String): File = File(mediaDir, storedName)
 
@@ -46,9 +62,14 @@ class MediaStorage(private val context: Context) {
         }
     }
 
-    fun queryDisplayNameAndSize(uri: Uri): Pair<String, Long> {
+    fun queryDisplayNameSizeMime(uri: Uri): Triple<String, Long, String?> {
         var displayName: String? = null
         var size = -1L
+        val mimeType = try {
+            context.contentResolver.getType(uri)
+        } catch (_: Exception) {
+            null
+        }
         try {
             context.contentResolver.query(
                 uri,
@@ -65,24 +86,62 @@ class MediaStorage(private val context: Context) {
                 }
             }
         } catch (_: Exception) {
-            // Fall back to URI last path segment
         }
         val resolvedName = displayName?.takeIf { it.isNotBlank() }
             ?: uri.lastPathSegment?.substringAfterLast('/')
-            ?: "media_file"
-        return resolvedName to size.coerceAtLeast(0L)
+            ?: "file"
+        return Triple(resolvedName, size.coerceAtLeast(0L), mimeType)
     }
 
-    fun extractDurationMs(uri: Uri): Long {
+    fun extractMetadataAndThumbnail(
+        uri: Uri,
+        fileId: String,
+        category: FileCategory
+    ): ExtractedFileMetadata {
+        return when (category) {
+            FileCategory.VIDEOS, FileCategory.AUDIO -> extractMediaMetadata(uri, fileId, category == FileCategory.VIDEOS)
+            FileCategory.IMAGES -> extractImageThumbnail(uri, fileId)
+            else -> ExtractedFileMetadata()
+        }
+    }
+
+    private fun extractMediaMetadata(
+        uri: Uri,
+        fileId: String,
+        generateVideoThumb: Boolean
+    ): ExtractedFileMetadata {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(context, uri)
-            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                ?.toLongOrNull()
-                ?.coerceAtLeast(0L)
-                ?: 0L
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+            val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                ?.toIntOrNull() ?: 0
+            val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                ?.toIntOrNull() ?: 0
+            val bitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
+                ?.toIntOrNull() ?: 0
+
+            val thumbPath = if (generateVideoThumb) {
+                val frame = retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.frameAtTime
+                frame?.let { saveThumbnailBitmap(fileId, it) }
+            } else {
+                val art = retriever.embeddedPicture
+                if (art != null) {
+                    BitmapFactory.decodeByteArray(art, 0, art.size)?.let { saveThumbnailBitmap(fileId, it) }
+                } else null
+            }
+
+            ExtractedFileMetadata(
+                durationMs = durationMs,
+                width = width,
+                height = height,
+                bitrate = bitrate,
+                thumbnailPath = thumbPath
+            )
         } catch (_: Exception) {
-            0L
+            ExtractedFileMetadata()
         } finally {
             try {
                 retriever.release()
@@ -91,15 +150,74 @@ class MediaStorage(private val context: Context) {
         }
     }
 
-    fun saveFromUri(uri: Uri, storedName: String): StoredFileResult {
+    private fun extractImageThumbnail(uri: Uri, fileId: String): ExtractedFileMetadata {
+        return try {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, boundsOpts)
+            }
+            val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+            var sampleSize = 1
+            while (maxDim / sampleSize > 320) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val bitmap = context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, decodeOpts)
+            }
+            val thumbPath = bitmap?.let { saveThumbnailBitmap(fileId, it) }
+            ExtractedFileMetadata(
+                width = boundsOpts.outWidth.coerceAtLeast(0),
+                height = boundsOpts.outHeight.coerceAtLeast(0),
+                thumbnailPath = thumbPath
+            )
+        } catch (_: Exception) {
+            ExtractedFileMetadata()
+        }
+    }
+
+    private fun saveThumbnailBitmap(fileId: String, bitmap: Bitmap): String? {
+        return try {
+            val scaled = scaleDownBitmap(bitmap, 256)
+            val outFile = File(thumbDir, "$fileId.jpg")
+            FileOutputStream(outFile).use { out ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
+            }
+            if (scaled !== bitmap) scaled.recycle()
+            bitmap.recycle()
+            outFile.absolutePath
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun scaleDownBitmap(src: Bitmap, maxEdge: Int): Bitmap {
+        val w = src.width
+        val h = src.height
+        if (w <= maxEdge && h <= maxEdge) return src
+        val ratio = if (w >= h) maxEdge.toFloat() / w else maxEdge.toFloat() / h
+        return Bitmap.createScaledBitmap(
+            src,
+            (w * ratio).toInt().coerceAtLeast(1),
+            (h * ratio).toInt().coerceAtLeast(1),
+            true
+        )
+    }
+
+    fun saveFromUri(uri: Uri, storedName: String, fileId: String, fileName: String): StoredFileResult {
         val target = fileFor(storedName)
         val tempFile = File(mediaDir, "$storedName.tmp")
         val digest = MessageDigest.getInstance("SHA-256")
         var totalBytes = 0L
+        val mimeType = try {
+            context.contentResolver.getType(uri)
+        } catch (_: Exception) {
+            null
+        }
 
         try {
             val input = context.contentResolver.openInputStream(uri)
-                ?: throw IllegalStateException("Cannot open selected media file.")
+                ?: throw IllegalStateException("Cannot open selected file.")
             input.use { stream ->
                 FileOutputStream(tempFile).use { out ->
                     val buffer = ByteArray(64 * 1024)
@@ -122,12 +240,14 @@ class MediaStorage(private val context: Context) {
                 tempFile.copyTo(target, overwrite = true)
                 tempFile.delete()
             }
-            val durationMs = extractDurationMs(Uri.fromFile(target))
+            val category = fileCategoryForName(fileName)
+            val metadata = extractMetadataAndThumbnail(Uri.fromFile(target), fileId, category)
             val hash = digest.digest().joinToString("") { "%02x".format(it) }
             return StoredFileResult(
                 sizeBytes = totalBytes,
-                durationMs = durationMs,
-                contentHash = hash
+                mimeType = mimeType,
+                contentHash = hash,
+                metadata = metadata
             )
         } catch (e: Exception) {
             tempFile.delete()
@@ -139,7 +259,7 @@ class MediaStorage(private val context: Context) {
     fun copyMediaFile(sourceStoredName: String, targetStoredName: String): Long {
         val source = fileFor(sourceStoredName)
         if (!source.exists()) {
-            throw IllegalStateException("Original media file could not be read from local storage.")
+            throw IllegalStateException("Original file could not be read from local storage.")
         }
         val target = fileFor(targetStoredName)
         FileInputStream(source).use { input ->
@@ -150,9 +270,13 @@ class MediaStorage(private val context: Context) {
         return target.length()
     }
 
-    fun deleteMediaFile(storedName: String) {
-        if (storedName.isBlank()) return
-        fileFor(storedName).delete()
+    fun deleteMediaFile(storedName: String, thumbnailPath: String? = null) {
+        if (storedName.isNotBlank()) {
+            fileFor(storedName).delete()
+        }
+        if (!thumbnailPath.isNullOrBlank()) {
+            File(thumbnailPath).delete()
+        }
     }
 
     fun totalPrivateBytes(): Long {

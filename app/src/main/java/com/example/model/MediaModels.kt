@@ -13,12 +13,39 @@ val AUDIO_EXTENSIONS = setOf(
     "aac", "aiff", "flac", "m4a", "mp3", "oga", "ogg", "opus", "wav", "wma"
 )
 
+val IMAGE_EXTENSIONS = setOf(
+    "jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp", "svg"
+)
+
+val DOCUMENT_EXTENSIONS = setOf(
+    "pdf", "txt", "md", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "rtf", "epub", "srt", "vtt", "json", "xml"
+)
+
+val INSTALLATION_EXTENSIONS = setOf(
+    "apk", "apks", "xapk", "aab"
+)
+
+val COMPRESSED_EXTENSIONS = setOf(
+    "zip", "rar", "7z", "tar", "gz", "bz2", "xz"
+)
+
 val MEDIA_EXTENSIONS = VIDEO_EXTENSIONS + AUDIO_EXTENSIONS
 
 @Serializable
 enum class MediaKind {
     VIDEO,
     AUDIO
+}
+
+@Serializable
+enum class FileCategory(val label: String) {
+    IMAGES("Images"),
+    AUDIO("Audio"),
+    VIDEOS("Videos"),
+    DOCUMENTS("Documents"),
+    INSTALLATION("Installation files"),
+    COMPRESSED("Compressed files"),
+    OTHER("Other files")
 }
 
 fun mediaKindForName(name: String): MediaKind? {
@@ -32,12 +59,29 @@ fun mediaKindForName(name: String): MediaKind? {
     }
 }
 
+fun fileCategoryForName(name: String): FileCategory {
+    val dot = name.lastIndexOf('.')
+    if (dot < 0 || dot == name.length - 1) return FileCategory.OTHER
+    val ext = name.substring(dot + 1).lowercase(Locale.ROOT)
+    return when {
+        ext in IMAGE_EXTENSIONS -> FileCategory.IMAGES
+        ext in AUDIO_EXTENSIONS -> FileCategory.AUDIO
+        ext in VIDEO_EXTENSIONS -> FileCategory.VIDEOS
+        ext in DOCUMENT_EXTENSIONS -> FileCategory.DOCUMENTS
+        ext in INSTALLATION_EXTENSIONS -> FileCategory.INSTALLATION
+        ext in COMPRESSED_EXTENSIONS -> FileCategory.COMPRESSED
+        else -> FileCategory.OTHER
+    }
+}
+
 @Serializable
 data class MediaItem(
     val id: String,
     val name: String,
     val storedName: String,
-    val kind: MediaKind,
+    val kind: MediaKind? = null,
+    val category: FileCategory = fileCategoryForName(name),
+    val mimeType: String? = null,
     val sizeBytes: Long,
     val durationMs: Long = 0L,
     val folderId: String = ROOT_FOLDER_ID,
@@ -47,17 +91,25 @@ data class MediaItem(
     val addedAt: Long = 0L,
     val externalUri: String? = null,
     val sourceTreeUri: String? = null,
-    val contentHash: String? = null
+    val contentHash: String? = null,
+    val thumbnailPath: String? = null,
+    val isTrashed: Boolean = false,
+    val trashedAt: Long? = null,
+    val originalFolderId: String? = null
 ) {
     val isLinkedExternal: Boolean
         get() = !externalUri.isNullOrBlank()
+
+    val isPlayableMedia: Boolean
+        get() = kind == MediaKind.VIDEO || kind == MediaKind.AUDIO
 }
 
 @Serializable
 data class LibraryFolder(
     val id: String,
     val name: String,
-    val parentId: String? = null
+    val parentId: String? = null,
+    val createdAt: Long = 0L
 )
 
 @Serializable
@@ -77,6 +129,34 @@ data class LinkedFolder(
     val lastSyncedAt: Long? = null,
     val permissionLost: Boolean = false
 )
+
+@Serializable
+data class StorageScanRecord(
+    val id: Long = 0L,
+    val scannedAt: Long,
+    val sourceLabel: String,
+    val filesFound: Int,
+    val totalBytes: Long,
+    val status: String
+)
+
+data class CategoryStats(
+    val category: FileCategory,
+    val count: Int = 0,
+    val totalBytes: Long = 0L
+)
+
+data class DeviceStorageInfo(
+    val totalBytes: Long = 0L,
+    val usedBytes: Long = 0L,
+    val availableBytes: Long = 0L,
+    val libraryPrivateBytes: Long = 0L,
+    val trashBytes: Long = 0L,
+    val categoryStats: List<CategoryStats> = emptyList()
+) {
+    val usedPercent: Float
+        get() = if (totalBytes > 0L) (usedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+}
 
 @Serializable
 data class PersistedLibraryPayload(

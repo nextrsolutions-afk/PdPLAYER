@@ -53,6 +53,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -114,12 +115,12 @@ fun FileManagerScreen(
     onDeletePlaylist: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var view by remember { mutableStateOf(FileView.ALL) }
-    var sort by remember { mutableStateOf(MediaSort.NAME) }
-    var folderId by remember { mutableStateOf<String?>(null) }
-    var activePlaylistId by remember { mutableStateOf<String?>(null) }
-    var query by remember { mutableStateOf("") }
-    var searching by remember { mutableStateOf(false) }
+    var view by rememberSaveable { mutableStateOf(FileView.ALL) }
+    var sort by rememberSaveable { mutableStateOf(MediaSort.NAME) }
+    var folderId by rememberSaveable { mutableStateOf<String?>(null) }
+    var activePlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var searching by rememberSaveable { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectionActive by remember { mutableStateOf(false) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
@@ -716,12 +717,13 @@ fun FileManagerScreen(
         }
         is FileConfirmDialog.DeleteItem -> {
             ConfirmDialog(
-                title = "Delete “${dlg.item.name}”?",
+                title = "Move “${dlg.item.name}” to Recycle Bin?",
                 message = if (dlg.item.isLinkedExternal) {
-                    "This removes the link from PD PLAYER. The original file on your device is kept."
+                    "You can restore it from the Recycle Bin or remove the link permanently. The original file on your device is kept."
                 } else {
-                    "This removes the imported copy from PD PLAYER."
+                    "You can restore this file from the Recycle Bin or permanently delete it later."
                 },
+                confirmLabel = "Move to Bin",
                 onCancel = { confirmDialog = null },
                 onConfirm = {
                     confirmDialog = null
@@ -732,8 +734,9 @@ fun FileManagerScreen(
         is FileConfirmDialog.DeleteSelected -> {
             val count = dlg.ids.size
             ConfirmDialog(
-                title = "Delete $count selected ${if (count == 1) "file" else "files"}?",
-                message = "This removes the selected items from PD PLAYER.",
+                title = "Move $count selected ${if (count == 1) "file" else "files"} to Recycle Bin?",
+                message = "You can restore or permanently delete these items from the Recycle Bin.",
+                confirmLabel = "Move to Bin",
                 onCancel = { confirmDialog = null },
                 onConfirm = {
                     confirmDialog = null

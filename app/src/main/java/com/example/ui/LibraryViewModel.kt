@@ -38,8 +38,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.coroutines.resume
 
 data class MediaTrackOption(
     val groupIndex: Int,
@@ -184,23 +186,35 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repository.initialize()
         }
-        connectMediaController()
+        if (PlaybackService.isSessionActive) {
+            viewModelScope.launch {
+                ensureController()
+            }
+        }
     }
 
-    private fun connectMediaController() {
+    private suspend fun ensureController(): MediaController? {
+        _controllerFlow.value?.let { return it }
         val context = getApplication<Application>()
-        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-        val future = MediaController.Builder(context, token).buildAsync()
-        controllerFuture = future
-        future.addListener({
-            try {
-                val controller = future.get()
-                controller.addListener(playerListener)
-                _controllerFlow.value = controller
-            } catch (_: Exception) {
-                // Service binding retry on playback open if needed
+        return suspendCancellableCoroutine { cont ->
+            val future = controllerFuture ?: run {
+                val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+                MediaController.Builder(context, token).buildAsync().also { controllerFuture = it }
             }
-        }, ContextCompat.getMainExecutor(context))
+            future.addListener({
+                try {
+                    val controller = future.get()
+                    if (_controllerFlow.value == null) {
+                        controller.addListener(playerListener)
+                        _controllerFlow.value = controller
+                    }
+                    if (cont.isActive) cont.resume(controller)
+                } catch (_: Exception) {
+                    controllerFuture = null
+                    if (cont.isActive) cont.resume(null)
+                }
+            }, ContextCompat.getMainExecutor(context))
+        }
     }
 
     fun showToast(message: String) {
@@ -325,7 +339,38 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun deleteItems(ids: Set<String>) {
-        runLibraryAction { repository.deleteItems(ids) }
+        runLibraryAction {
+            repository.moveToTrash(ids)
+            _toastMessage.value = "Moved ${ids.size} ${if (ids.size == 1) "item" else "items"} to Recycle Bin."
+        }
+    }
+
+    fun restoreFromTrash(ids: Set<String>) {
+        runLibraryAction {
+            repository.restoreFromTrash(ids)
+            _toastMessage.value = "Restored ${ids.size} ${if (ids.size == 1) "item" else "items"}."
+        }
+    }
+
+    fun permanentlyDeleteItems(ids: Set<String>) {
+        runLibraryAction {
+            repository.permanentlyDeleteItems(ids)
+            _toastMessage.value = "Permanently deleted."
+        }
+    }
+
+    fun emptyTrash() {
+        runLibraryAction {
+            repository.emptyTrash()
+            _toastMessage.value = "Recycle Bin emptied."
+        }
+    }
+
+    fun runStorageScan() {
+        viewModelScope.launch {
+            val record = repository.runStorageIntegrityScan()
+            _toastMessage.value = "Storage scan complete: ${record.filesFound} files verified."
+        }
     }
 
     fun createPlaylist(name: String, initialIds: List<String> = emptyList()) {
@@ -360,12 +405,21 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     fun openPlayer(queue: List<MediaItem>, startIndex: Int) {
         if (queue.isEmpty()) return
         val safeIndex = startIndex.coerceIn(0, queue.lastIndex)
-        val controller = _controllerFlow.value
-        if (controller == null) {
-            _toastMessage.value = "Player is initializing, please try again."
-            connectMediaController()
-            return
+        viewModelScope.launch {
+            val controller = ensureController()
+            if (controller == null) {
+                _toastMessage.value = "Could not connect to playback service."
+                return@launch
+            }
+            openPlayerWithController(controller, queue, safeIndex)
         }
+    }
+
+    private fun openPlayerWithController(
+        controller: MediaController,
+        queue: List<MediaItem>,
+        safeIndex: Int
+    ) {
 
         val resolvedMediaItems = mutableListOf<Media3Item>()
         val validQueue = mutableListOf<MediaItem>()

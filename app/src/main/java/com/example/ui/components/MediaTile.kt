@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -18,9 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -28,6 +28,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,12 +36,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.MediaItem
-import com.example.model.MediaKind
 import com.example.model.formatBytes
 import com.example.model.formatDuration
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -51,7 +53,7 @@ enum class MediaTileAction(val label: String) {
     DUPLICATE("Make a copy"),
     MOVE("Move to folder"),
     ADD_TO_PLAYLIST("Add to playlist"),
-    DELETE("Delete")
+    DELETE("Move to Recycle Bin")
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -67,6 +69,11 @@ fun MediaTile(
     selectionMode: Boolean = false
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    var thumbnail by remember(item.thumbnailPath) { mutableStateOf<ImageBitmap?>(null) }
+
+    LaunchedEffect(item.thumbnailPath) {
+        thumbnail = ThumbnailCache.load(item.thumbnailPath)
+    }
 
     val rowBackground = if (selected) {
         MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
@@ -120,16 +127,21 @@ fun MediaTile(
                     .background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = if (item.kind == MediaKind.VIDEO) {
-                        Icons.Filled.PlayArrow
-                    } else {
-                        Icons.Filled.GraphicEq
-                    },
-                    contentDescription = if (item.kind == MediaKind.VIDEO) "Video" else "Audio",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp)
-                )
+                if (thumbnail != null) {
+                    Image(
+                        bitmap = thumbnail!!,
+                        contentDescription = item.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = iconForCategory(item.category),
+                        contentDescription = item.category.label,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
         }
 
@@ -147,7 +159,7 @@ fun MediaTile(
                 overflow = TextOverflow.Ellipsis
             )
             val metaText = buildString {
-                append(if (item.kind == MediaKind.VIDEO) "Video" else "Audio")
+                append(item.category.label)
                 append(" · ")
                 append(formatBytes(item.sizeBytes))
                 if (item.durationMs > 0L) {

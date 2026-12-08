@@ -39,6 +39,7 @@ class PlaybackService : MediaSessionService() {
         mediaSession = MediaSession.Builder(this, player)
             .setSessionActivity(sessionActivity)
             .build()
+        isSessionActive = true
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
@@ -53,11 +54,18 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        isSessionActive = false
         mediaSession?.run {
             player.release()
             release()
             mediaSession = null
         }
         super.onDestroy()
+    }
+
+    companion object {
+        @Volatile
+        var isSessionActive: Boolean = false
+            private set
     }
 }
