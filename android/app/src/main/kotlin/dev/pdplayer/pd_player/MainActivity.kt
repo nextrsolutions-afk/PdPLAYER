@@ -1,10 +1,14 @@
 package dev.pdplayer.pd_player
 
 import android.app.Activity
+import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.res.Configuration
+import android.os.Build
 import android.net.Uri
 import android.provider.Settings
 import android.provider.DocumentsContract
+import android.util.Rational
 import android.view.WindowManager
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -13,10 +17,12 @@ import java.io.File
 import java.io.IOException
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.roundToInt
 
 class MainActivity : AudioServiceActivity() {
     private val controlsChannelName = "pd_player/device_controls"
     private val externalMediaChannelName = "pd_player/external_media"
+    private var pictureInPictureChannel: MethodChannel? = null
     private val folderImportRequestCode = 6204
     private var pendingFolderImport: MethodChannel.Result? = null
 
@@ -50,6 +56,47 @@ class MainActivity : AudioServiceActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        pictureInPictureChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "pd_player/pip",
+        ).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "enterPictureInPicture" -> enterPictureInPicture(call, result)
+                    else -> result.notImplemented()
+                }
+            }
+        }
+    }
+
+    private fun enterPictureInPicture(
+        call: io.flutter.plugin.common.MethodCall,
+        result: MethodChannel.Result,
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            result.success(false)
+            return
+        }
+        val requestedRatio = call.argument<Double>("aspectRatio")
+            ?.takeIf { it.isFinite() && it > 0.0 }
+            ?: (16.0 / 9.0)
+        val safeRatio = requestedRatio.coerceIn(1.0 / 2.39, 2.39)
+        val params = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational((safeRatio * 1000).roundToInt(), 1000))
+            .build()
+        result.success(enterPictureInPictureMode(params))
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        pictureInPictureChannel?.invokeMethod(
+            "pictureInPictureChanged",
+            mapOf("isInPictureInPicture" to isInPictureInPictureMode),
+        )
     }
 
     private fun requestFolderImport(result: MethodChannel.Result) {

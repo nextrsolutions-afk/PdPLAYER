@@ -15,6 +15,7 @@ import '../services/audio_resume.dart';
 import '../services/background_audio_playback.dart';
 import '../services/player_device_controls.dart';
 import '../services/playback_gestures.dart';
+import '../services/player_picture_in_picture.dart';
 import '../services/subtitles.dart';
 
 class PlayerScreen extends StatefulWidget {
@@ -40,11 +41,14 @@ class _PlayerScreenState extends State<PlayerScreen>
   StreamSubscription<ja.PlayerState>? _audioStateSubscription;
   Timer? _saveTimer;
   Timer? _uiTimer;
+  Timer? _pipControlsTimer;
   late int _index;
   bool _loading = true;
   bool _controlsVisible = true;
   bool _locked = false;
   bool _landscape = false;
+  bool _isInPictureInPicture = false;
+  bool _pipTransitionRequested = false;
   String? _error;
   double _speed = 1;
   Duration? _scrubPosition;
@@ -81,6 +85,9 @@ class _PlayerScreenState extends State<PlayerScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (Platform.isAndroid) {
+      PlayerPictureInPicture.setModeListener(_onPictureInPictureChanged);
+    }
     _index = widget.startIndex.clamp(0, widget.queue.length - 1).toInt();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     unawaited(_readBrightness());
@@ -198,6 +205,40 @@ class _PlayerScreenState extends State<PlayerScreen>
     await _loadItem();
   }
 
+  Future<void> _enterPictureInPicture() async {
+    final player = _player;
+    if (player?.value.isInitialized != true) return;
+    setState(() => _pipTransitionRequested = true);
+    final entered = await PlayerPictureInPicture.enter(
+      player!.value.aspectRatio,
+    );
+    if (!mounted || entered) return;
+    setState(() => _pipTransitionRequested = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Picture-in-picture is unavailable here.')),
+    );
+  }
+
+  void _onPictureInPictureChanged(bool isInPictureInPicture) {
+    if (!mounted) return;
+    _pipControlsTimer?.cancel();
+    setState(() {
+      _isInPictureInPicture = isInPictureInPicture;
+      _pipTransitionRequested = false;
+      _controlsVisible = !isInPictureInPicture;
+    });
+  }
+
+  void _showPictureInPictureControls() {
+    _pipControlsTimer?.cancel();
+    setState(() => _controlsVisible = true);
+    _pipControlsTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted && _isInPictureInPicture) {
+        setState(() => _controlsVisible = false);
+      }
+    });
+  }
+
   void _beginSeekDrag(DragStartDetails details) {
     if (_locked || !_isInitialized) return;
     _dragDistance = 0;
@@ -266,6 +307,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   void _showGestureMessage(String message) {
     if (!mounted) return;
     _gestureMessageTimer?.cancel();
+    _pipControlsTimer?.cancel();
     setState(() => _gestureMessage = message);
     _gestureMessageTimer = Timer(const Duration(milliseconds: 850), () {
       if (mounted) setState(() => _gestureMessage = null);
@@ -423,7 +465,11 @@ class _PlayerScreenState extends State<PlayerScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
-      if (_item.kind == MediaKind.video) unawaited(_player?.pause());
+      if (_item.kind == MediaKind.video &&
+          !_isInPictureInPicture &&
+          !_pipTransitionRequested) {
+        unawaited(_player?.pause());
+      }
       _savePosition();
     } else if (state == AppLifecycleState.resumed && mounted) {
       setState(() {});
@@ -437,6 +483,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _uiTimer?.cancel();
     _gestureMessageTimer?.cancel();
     _audioStateSubscription?.cancel();
+    PlayerPictureInPicture.clearModeListener();
     _savePosition();
     _player?.dispose();
     if (_brightnessLoaded) unawaited(_restoreBrightness());
@@ -462,6 +509,10 @@ class _PlayerScreenState extends State<PlayerScreen>
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: () {
+            if (_isInPictureInPicture) {
+              _showPictureInPictureControls();
+              return;
+            }
             if (!_locked) setState(() => _controlsVisible = !_controlsVisible);
           },
           onDoubleTapDown: (details) =>
@@ -496,10 +547,19 @@ class _PlayerScreenState extends State<PlayerScreen>
                 const Center(
                   child: CircularProgressIndicator(color: Color(0xFF76E7B2)),
                 ),
-              if (_error case final error?) _errorView(error),
-              if (_controlsVisible && !_locked && !_loading && _error == null)
+              if (!_isInPictureInPicture && _error != null) _errorView(_error!),
+              if (!_isInPictureInPicture &&
+                  _controlsVisible &&
+                  !_locked &&
+                  !_loading &&
+                  _error == null)
                 isAudio ? _audioControls() : _controls(player),
-              if (_activeSubtitle case final subtitle?)
+              if (_isInPictureInPicture &&
+                  _controlsVisible &&
+                  !_loading &&
+                  _error == null)
+                _pictureInPictureControls(player),
+              if (!_isInPictureInPicture && _activeSubtitle != null)
                 Positioned(
                   left: 20,
                   right: 20,
@@ -516,7 +576,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                           vertical: 7,
                         ),
                         child: Text(
-                          subtitle,
+                          _activeSubtitle!,
                           textAlign: TextAlign.center,
                           style: const TextStyle(
                             color: Colors.white,
@@ -528,10 +588,14 @@ class _PlayerScreenState extends State<PlayerScreen>
                     ),
                   ),
                 ),
-              if (_dragTarget != null) _seekGestureOverlay(),
-              if (_gestureMessage case final message?)
-                _gestureMessageOverlay(message),
-              if (_locked && !_loading && _error == null)
+              if (!_isInPictureInPicture && _dragTarget != null)
+                _seekGestureOverlay(),
+              if (!_isInPictureInPicture && _gestureMessage != null)
+                _gestureMessageOverlay(_gestureMessage!),
+              if (!_isInPictureInPicture &&
+                  _locked &&
+                  !_loading &&
+                  _error == null)
                 Positioned(
                   right: 22,
                   top: 36,
@@ -597,6 +661,38 @@ class _PlayerScreenState extends State<PlayerScreen>
             ),
           ),
         ),
+      ),
+    ),
+  );
+
+  Widget _pictureInPictureControls(VideoPlayerController? player) => ColoredBox(
+    color: Colors.black.withValues(alpha: 0.28),
+    child: Center(
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton.filledTonal(
+            onPressed: () => _seekRelative(player, -10),
+            tooltip: 'Back 10 seconds',
+            icon: const Icon(Icons.replay_10_rounded),
+          ),
+          IconButton.filled(
+            onPressed: () => _togglePlayback(player, _isPlaying),
+            tooltip: _isPlaying ? 'Pause' : 'Play',
+            style: IconButton.styleFrom(
+              backgroundColor: const Color(0xFF76E7B2),
+              foregroundColor: Colors.black,
+            ),
+            icon: Icon(
+              _isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+            ),
+          ),
+          IconButton.filledTonal(
+            onPressed: () => _seekRelative(player, 10),
+            tooltip: 'Forward 10 seconds',
+            icon: const Icon(Icons.forward_10_rounded),
+          ),
+        ],
       ),
     ),
   );
@@ -808,6 +904,13 @@ class _PlayerScreenState extends State<PlayerScreen>
                           child: Text('Turn subtitles off'),
                         ),
                     ],
+                  ),
+                if (Platform.isAndroid && isVideo(_item))
+                  IconButton(
+                    tooltip: 'Picture-in-picture',
+                    onPressed: _enterPictureInPicture,
+                    color: Colors.white,
+                    icon: const Icon(Icons.picture_in_picture_alt_rounded),
                   ),
                 IconButton(
                   tooltip: 'Lock controls',

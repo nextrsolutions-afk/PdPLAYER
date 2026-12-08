@@ -8,7 +8,7 @@ PD PLAYER is being built as a local-first Android and iOS media player with a fi
 - Standard Android and iOS project shells are generated. Flutter 3.50.0 / Dart 3.14.0 are installed on D:. No Android SDK, Java, or adb is installed. The user chose not to accept Android SDK license terms, so no Android SDK platform packages or APK were installed/built.
 - The generated iOS project currently targets iOS 15.0. It still needs a Mac with Xcode for a real iOS build.
 - User-selected folder import now scans supported media in that folder and its subfolders, then imports app-private copies. Persistent folder access, background rescanning, and browsing provider folders in place are not implemented; the file manager still operates on app-imported copies.
-- Audio files now use a background-capable player with Android media notification and iOS lock-screen/control-center support. Embedded audio/subtitle track selection and picture-in-picture are pending. External SRT/VTT captions and brightness/volume gestures have source support, but native build and device behavior remain unverified.
+- Audio files now use a background-capable player with Android media notification and iOS lock-screen/control-center support. Android video picture-in-picture has source support, including aspect-ratio handling and compact playback controls. iOS picture-in-picture and embedded audio/subtitle track selection remain pending. Native build and device behavior remain unverified.
 - No APK, IPA, or device verification is claimed.
 
 ## Build prerequisites
@@ -43,6 +43,7 @@ lib/
   services/library_controller.dart
   services/audio_resume.dart
   services/background_audio_playback.dart
+  services/player_picture_in_picture.dart
   services/playback_gestures.dart
   screens/library_shell.dart
   screens/player_screen.dart

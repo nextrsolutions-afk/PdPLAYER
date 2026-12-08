@@ -26,7 +26,7 @@ The free Flutter SDK was installed on D: after access to a dedicated tool direct
 
 ## Recommended architecture
 
-Use Flutter for shared navigation, library state, file operations over app-owned imports, preferences, and controls. Keep video playback on `video_player`, which uses ExoPlayer on Android and AVPlayer on iOS. Audio-only playback uses `just_audio` with `just_audio_background` for system media controls and background playback. Embedded track selection and PiP still need platform-specific work.
+Use Flutter for shared navigation, library state, file operations over app-owned imports, preferences, and controls. Keep video playback on `video_player`, which uses ExoPlayer on Android and AVPlayer on iOS. Audio-only playback uses `just_audio` with `just_audio_background` for system media controls and background playback. Android video picture-in-picture now has source support through a native method channel; iOS picture-in-picture and embedded audio/subtitle track selection remain platform-specific work.
 
 The chosen `video_player` 2.14.1 package requires Flutter 3.41/Dart 3.12 or newer and documents Android API 24 / iOS 13 minimums. The current stable Flutter 3.50 bundle meets that constraint. The lockfile resolves `just_audio` 0.10.6 and the pre-release `just_audio_background` 0.0.1-beta.17; both are free/open-source. The manifest allows `file_picker` 13.4.1 or later within v13; the lockfile resolves 13.5.0.
 
@@ -34,13 +34,13 @@ Use native user-selected access for files. Android's Storage Access Framework ca
 
 ## Free-budget limits
 
-All selected packages are free/open-source and no paid backend is needed. Device codec support varies, especially for MKV, AVI, FLAC, and less common codecs. Background audio now has source support for audio files; picture-in-picture, embedded multi-track selection, and native device testing remain. Apple's signing and distribution rules still apply even when the app source and tools are free.
+All selected packages are free/open-source and no paid backend is needed. Device codec support varies, especially for MKV, AVI, FLAC, and less common codecs. Background audio and Android video picture-in-picture now have source support; iOS picture-in-picture, embedded multi-track selection, and native device testing remain. Apple's signing and distribution rules still apply even when the app source and tools are free.
 
 ## Development phases
 
 1. **Foundation (started):** Local import and playback, app-private library, folders, recents/favorites, file operations within the app library, navigation, themes, and base tests.
 2. **Native storage:** Android SAF directory traversal and supported copy/move/delete operations; iOS document-provider directories, scoped access persistence, and provider capability handling.
-3. **Playback controls:** Background audio source support for audio tracks is implemented with just_audio; embedded Media3/AVFoundation track selection, PiP, gesture controls, orientation/lifecycle handling, and clear decoder errors remain.
+3. **Playback controls:** Background audio source support for audio tracks and Android picture-in-picture source support are implemented; embedded Media3/AVFoundation track selection and iOS picture-in-picture remain. Gesture controls, orientation/lifecycle handling, and clear decoder errors have source support.
 4. **Verification and release:** Unit/widget/integration/file-operation/permission/lifecycle/playback tests, low-memory and large-library profiling, Android APK build and physical-device verification, then iOS simulator/device build and signing on a Mac.
 
 ## Feature tracking
@@ -54,13 +54,15 @@ All selected packages are free/open-source and no paid backend is needed. Device
 | User-selected folder import | Implemented with Android SAF and iOS security-scoped folder access; Flutter tests pass, native builds/device behavior not verified |
 | Persistent external folder access and full device library scanning | Pending native permission/bookmark and provider-browser work |
 | Background audio with media controls for audio files | Implemented in source with `just_audio` and `just_audio_background`; native build and lock-screen/device behavior not verified |
-| Embedded multi-audio/subtitle tracks, PiP | Pending native implementations |
+| Android video picture-in-picture | Implemented in Android and Flutter source with aspect-ratio handling and compact controls; native build and device behavior not verified |
+| iOS picture-in-picture and embedded multi-audio/subtitle tracks | Pending platform implementations |
 | Automated and device tests | 21 unit/widget tests pass; `flutter analyze` clean; integration and native folder/playback checks require platform toolchains/devices |
 | Android APK / iOS build | APK not built because Android SDK license acceptance was declined; iOS still requires a Mac |
 
 ## References
 
 - [Flutter video playback recipe](https://docs.flutter.dev/cookbook/plugins/play-video)
+- [Android picture-in-picture support](https://developer.android.com/develop/ui/views/picture-in-picture)
 - [Android Storage Access Framework](https://developer.android.com/guide/topics/providers/document-provider)
 - [Apple: providing access to directories](https://developer.apple.com/documentation/uikit/providing-access-to-directories)
 - [video_player package and platform requirements](https://pub.dev/packages/video_player)
