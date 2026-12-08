@@ -13,9 +13,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -36,6 +37,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun ImportBottomSheet(
     onDismiss: () -> Unit,
+    onPickPhotosAndVideos: () -> Unit,
     onPickFiles: () -> Unit,
     onImportFolderCopy: () -> Unit,
     onLinkExternalFolder: () -> Unit
@@ -52,16 +54,27 @@ fun ImportBottomSheet(
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
-                text = "Add media",
+                text = "Add files & media",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
             )
 
             ImportOptionRow(
-                icon = Icons.Filled.AudioFile,
-                title = "Choose media files",
-                subtitle = "Pick individual audio or video files.",
+                icon = Icons.Filled.PhotoLibrary,
+                title = "Photos & videos (Photo Picker)",
+                subtitle = "Select images and videos without broad storage permissions.",
+                testTag = "import_photo_picker_option",
+                onClick = {
+                    onDismiss()
+                    onPickPhotosAndVideos()
+                }
+            )
+
+            ImportOptionRow(
+                icon = Icons.Filled.AttachFile,
+                title = "Choose files (Documents, Audio, ZIP, APK)",
+                subtitle = "Import any supported file via Android Storage Access Framework.",
                 testTag = "import_files_option",
                 onClick = {
                     onDismiss()
@@ -71,8 +84,8 @@ fun ImportBottomSheet(
 
             ImportOptionRow(
                 icon = Icons.Filled.FolderOpen,
-                title = "Import a folder",
-                subtitle = "Copy supported media from a folder and its subfolders.",
+                title = "Import a folder copy",
+                subtitle = "Copy files from a folder and its subfolders into app storage.",
                 testTag = "import_folder_copy_option",
                 onClick = {
                     onDismiss()
@@ -82,8 +95,8 @@ fun ImportBottomSheet(
 
             ImportOptionRow(
                 icon = Icons.Filled.CreateNewFolder,
-                title = "Link external folder (SAF)",
-                subtitle = "Play directly from a folder without copying files into app storage.",
+                title = "Link folder / SD card / USB (SAF)",
+                subtitle = "Browse and manage a device folder, SD card, or USB drive directly.",
                 testTag = "link_external_folder_option",
                 onClick = {
                     onDismiss()
@@ -158,7 +171,7 @@ fun ImportingProgressDialog() {
                     strokeWidth = 3.dp
                 )
                 Text(
-                    text = "Scanning and importing media…",
+                    text = "Scanning and importing files…",
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                     color = MaterialTheme.colorScheme.onSurface
                 )

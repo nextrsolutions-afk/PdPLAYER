@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,9 +17,6 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
@@ -60,20 +58,37 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.model.FileCategory
 import com.example.model.MediaKind
 import com.example.model.ROOT_FOLDER_ID
+import com.example.ui.components.ApkInspectorDialog
+import com.example.ui.components.ExternalViewerFallbackDialog
 import com.example.ui.components.ImportBottomSheet
 import com.example.ui.components.ImportingProgressDialog
+import com.example.ui.screens.ArchiveManagerScreen
+import com.example.ui.screens.DuplicatesScreen
 import com.example.ui.screens.FileManagerScreen
+import com.example.ui.screens.FileSubScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.ImageViewerScreen
+import com.example.ui.screens.InstalledAppsScreen
+import com.example.ui.screens.LargeFilesScreen
 import com.example.ui.screens.MediaCategoryScreen
+import com.example.ui.screens.OldMediaScreen
+import com.example.ui.screens.PdfViewerScreen
 import com.example.ui.screens.PlayerScreen
+import com.example.ui.screens.RecycleBinScreen
+import com.example.ui.screens.SafBrowserScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.StorageDashboardScreen
+import com.example.ui.screens.TextViewerScreen
+import androidx.compose.foundation.shape.RoundedCornerShape
 
 enum class LibraryTab(
     val label: String,
@@ -91,19 +106,32 @@ enum class LibraryTab(
 fun LibraryShell(
     viewModel: LibraryViewModel,
     isInPipMode: Boolean,
+    onLaunchPhotoPicker: (String) -> Unit,
     onLaunchFilePicker: (String) -> Unit,
     onLaunchFolderCopyPicker: (String) -> Unit,
     onLaunchLinkExternalFolder: () -> Unit,
     onLaunchSubtitlePicker: () -> Unit,
     onEnterPip: () -> Unit
 ) {
+    val context = LocalContext.current
     val state by viewModel.libraryState.collectAsStateWithLifecycle()
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val controller by viewModel.controllerFlow.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val importing by viewModel.importing.collectAsStateWithLifecycle()
 
+    val storageOverview by viewModel.fileTools.storageOverview.collectAsStateWithLifecycle()
+    val largeFilesState by viewModel.fileTools.largeFiles.collectAsStateWithLifecycle()
+    val duplicatesState by viewModel.fileTools.duplicates.collectAsStateWithLifecycle()
+    val oldMediaState by viewModel.fileTools.oldMedia.collectAsStateWithLifecycle()
+    val archiveState by viewModel.fileTools.archive.collectAsStateWithLifecycle()
+    val installedAppsState by viewModel.fileTools.installedApps.collectAsStateWithLifecycle()
+    val safBrowserState by viewModel.fileTools.safBrowser.collectAsStateWithLifecycle()
+    val activeViewer by viewModel.fileTools.activeViewer.collectAsStateWithLifecycle()
+
     var currentTab by remember { mutableStateOf(LibraryTab.HOME) }
+    var fileSubScreen by remember { mutableStateOf(FileSubScreen.MAIN) }
+    var pendingFileCategory by remember { mutableStateOf<FileCategory?>(null) }
     var importSheetTargetFolder by remember { mutableStateOf<String?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -151,7 +179,10 @@ fun LibraryShell(
                                         val selected = currentTab == tab
                                         NavigationBarItem(
                                             selected = selected,
-                                            onClick = { currentTab = tab },
+                                            onClick = {
+                                                currentTab = tab
+                                                if (tab != LibraryTab.FILES) fileSubScreen = FileSubScreen.MAIN
+                                            },
                                             icon = {
                                                 Icon(
                                                     imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
@@ -194,7 +225,10 @@ fun LibraryShell(
                                     val selected = currentTab == tab
                                     NavigationRailItem(
                                         selected = selected,
-                                        onClick = { currentTab = tab },
+                                        onClick = {
+                                            currentTab = tab
+                                            if (tab != LibraryTab.FILES) fileSubScreen = FileSubScreen.MAIN
+                                        },
                                         icon = {
                                             Icon(
                                                 imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
@@ -242,20 +276,127 @@ fun LibraryShell(
                                     )
                                     LibraryTab.FILES -> FileManagerScreen(
                                         state = state,
+                                        subScreen = fileSubScreen,
+                                        onChangeSubScreen = { fileSubScreen = it },
+                                        requestedCategoryFilter = pendingFileCategory,
+                                        onClearRequestedCategory = { pendingFileCategory = null },
+                                        storageOverview = storageOverview,
+                                        loadThumbnail = { entry -> viewModel.fileTools.loadThumbnail(entry) },
+                                        onRefreshStorage = { viewModel.fileTools.refreshStorageOverview() },
                                         onImportClick = { folderId -> importSheetTargetFolder = folderId },
-                                        onOpenMedia = { q, idx -> viewModel.openPlayer(q, idx) },
+                                        onLinkExternalFolder = onLaunchLinkExternalFolder,
+                                        onOpenSafFolder = { uri, label -> viewModel.fileTools.openSafFolder(uri, label) },
+                                        onOpenFile = { entry, list -> viewModel.openFileEntry(entry, list) },
+                                        onOpenMediaQueue = { q, idx -> viewModel.openPlayer(q, idx) },
+                                        onShareFiles = { entries ->
+                                            val shareIntent = viewModel.fileTools.buildShareIntent(entries)
+                                            if (shareIntent != null) {
+                                                try {
+                                                    context.startActivity(Intent.createChooser(shareIntent, "Share files"))
+                                                } catch (_: Exception) {
+                                                    viewModel.showToast("No app available to share these files.")
+                                                }
+                                            } else {
+                                                viewModel.showToast("Selected files cannot be shared.")
+                                            }
+                                        },
                                         onToggleFavorite = { viewModel.toggleFavorite(it) },
                                         onCreateFolder = { name, parentId -> viewModel.createFolder(name, parentId) },
+                                        onCreateTextFile = { name, content, folderId -> viewModel.createTextFile(name, content, folderId) },
                                         onRenameFolder = { id, name -> viewModel.renameFolder(id, name) },
                                         onDeleteFolder = { id -> viewModel.deleteFolder(id) },
                                         onRenameItem = { id, name -> viewModel.renameItem(id, name) },
                                         onDuplicateItem = { id -> viewModel.duplicateItem(id) },
+                                        onCopyItems = { ids, folderId -> viewModel.copyItems(ids, folderId) },
                                         onMoveItems = { ids, folderId -> viewModel.moveItems(ids, folderId) },
                                         onDeleteItems = { ids -> viewModel.deleteItems(ids) },
+                                        onCompressToZip = { ids, zipName, folderId ->
+                                            viewModel.fileTools.createZipInLibrary(ids, zipName, folderId)
+                                        },
+                                        onComputeSha256 = { id -> viewModel.repository.computeSha256ForEntry(id) },
                                         onCreatePlaylist = { name, ids -> viewModel.createPlaylist(name, ids) },
                                         onAddToPlaylist = { plId, itemId -> viewModel.addToPlaylist(plId, itemId) },
                                         onRemoveFromPlaylist = { plId, itemId -> viewModel.removeFromPlaylist(plId, itemId) },
-                                        onDeletePlaylist = { plId -> viewModel.deletePlaylist(plId) }
+                                        onDeletePlaylist = { plId -> viewModel.deletePlaylist(plId) },
+                                        subScreenContent = { activeSub ->
+                                            when (activeSub) {
+                                                FileSubScreen.STORAGE_DASHBOARD -> StorageDashboardScreen(
+                                                    overview = storageOverview,
+                                                    recycleBinCount = state.recycleBin.size,
+                                                    onRefresh = { viewModel.fileTools.refreshStorageOverview() },
+                                                    onOpenLargeFiles = { fileSubScreen = FileSubScreen.LARGE_FILES },
+                                                    onOpenDuplicates = { fileSubScreen = FileSubScreen.DUPLICATES },
+                                                    onOpenOldMedia = { fileSubScreen = FileSubScreen.OLD_MEDIA },
+                                                    onOpenRecycleBin = { fileSubScreen = FileSubScreen.RECYCLE_BIN },
+                                                    onOpenInstalledApps = { fileSubScreen = FileSubScreen.INSTALLED_APPS },
+                                                    onOpenCategory = { cat ->
+                                                        pendingFileCategory = cat
+                                                        fileSubScreen = FileSubScreen.MAIN
+                                                    },
+                                                    onBack = { fileSubScreen = FileSubScreen.MAIN }
+                                                )
+                                                FileSubScreen.LARGE_FILES -> LargeFilesScreen(
+                                                    state = largeFilesState,
+                                                    libraryState = state,
+                                                    loadThumbnail = { cand -> viewModel.fileTools.loadCandidateThumbnail(cand) },
+                                                    onScan = { minBytes, cat -> viewModel.fileTools.scanLargeFiles(minBytes, cat) },
+                                                    onOpenCandidate = { entry -> viewModel.openFileEntry(entry) },
+                                                    onMoveSelected = { ids, folderId -> viewModel.moveItems(ids, folderId) },
+                                                    onDeleteSelected = { ids -> viewModel.deleteItems(ids) },
+                                                    onBack = { fileSubScreen = FileSubScreen.MAIN }
+                                                )
+                                                FileSubScreen.DUPLICATES -> DuplicatesScreen(
+                                                    state = duplicatesState,
+                                                    libraryState = state,
+                                                    history = state.duplicateHistory,
+                                                    loadThumbnail = { cand -> viewModel.fileTools.loadCandidateThumbnail(cand) },
+                                                    onStartScan = { viewModel.fileTools.startDuplicateScan() },
+                                                    onCancelScan = { viewModel.fileTools.cancelDuplicateScan() },
+                                                    onOpenCandidate = { entry -> viewModel.openFileEntry(entry) },
+                                                    onDeleteSelectedCopies = { ids -> viewModel.deleteItems(ids) },
+                                                    onBack = { fileSubScreen = FileSubScreen.MAIN }
+                                                )
+                                                FileSubScreen.OLD_MEDIA -> OldMediaScreen(
+                                                    state = oldMediaState,
+                                                    libraryState = state,
+                                                    loadThumbnail = { cand -> viewModel.fileTools.loadCandidateThumbnail(cand) },
+                                                    onScan = { days -> viewModel.fileTools.scanOldMedia(days) },
+                                                    onOpenCandidate = { entry -> viewModel.openFileEntry(entry) },
+                                                    onMoveSelected = { ids, folderId -> viewModel.moveItems(ids, folderId) },
+                                                    onDeleteSelected = { ids -> viewModel.deleteItems(ids) },
+                                                    onBack = { fileSubScreen = FileSubScreen.MAIN }
+                                                )
+                                                FileSubScreen.RECYCLE_BIN -> RecycleBinScreen(
+                                                    entries = state.recycleBin,
+                                                    onRestore = { ids -> viewModel.restoreFromRecycleBin(ids) },
+                                                    onDeletePermanently = { ids -> viewModel.permanentlyDeleteFromRecycleBin(ids) },
+                                                    onEmptyBin = { viewModel.emptyRecycleBin() },
+                                                    onBack = { fileSubScreen = FileSubScreen.MAIN }
+                                                )
+                                                FileSubScreen.INSTALLED_APPS -> InstalledAppsScreen(
+                                                    state = installedAppsState,
+                                                    installedAppsRepo = viewModel.repository.installedAppsRepo,
+                                                    onRefresh = { viewModel.fileTools.loadInstalledApps() },
+                                                    onToast = { viewModel.showToast(it) },
+                                                    onBack = { fileSubScreen = FileSubScreen.MAIN }
+                                                )
+                                                FileSubScreen.SAF_BROWSER -> SafBrowserScreen(
+                                                    state = safBrowserState,
+                                                    onNavigateInto = { node -> viewModel.fileTools.navigateSafInto(node) },
+                                                    onNavigateBreadcrumb = { idx -> viewModel.fileTools.navigateSafToBreadcrumb(idx) },
+                                                    onRefresh = { viewModel.fileTools.refreshCurrentSafDirectory() },
+                                                    onCreateSubfolder = { name -> viewModel.fileTools.createSafSubfolder(name) },
+                                                    onRenameNode = { node, name -> viewModel.fileTools.renameSafNode(node, name) },
+                                                    onDeleteNode = { node -> viewModel.fileTools.deleteSafNode(node) },
+                                                    onImportToLibrary = { uri -> viewModel.importFiles(listOf(uri), ROOT_FOLDER_ID) },
+                                                    onClose = {
+                                                        viewModel.fileTools.closeSafBrowser()
+                                                        fileSubScreen = FileSubScreen.MAIN
+                                                    }
+                                                )
+                                                FileSubScreen.MAIN -> {}
+                                            }
+                                        }
                                     )
                                     LibraryTab.SETTINGS -> SettingsScreen(
                                         state = state,
@@ -279,7 +420,7 @@ fun LibraryShell(
             }
         }
 
-        // Fullscreen Player overlay
+        // Fullscreen Media3 Player overlay
         if (playerState.isOpen) {
             PlayerScreen(
                 state = playerState,
@@ -302,9 +443,94 @@ fun LibraryShell(
             )
         }
 
+        // Document / Image / Archive / APK Viewers
+        when (val viewer = activeViewer) {
+            is ActiveFileViewer.Pdf -> {
+                PdfViewerScreen(
+                    entry = viewer.entry,
+                    uri = viewer.uri,
+                    onSaveReadingState = { pg, marks ->
+                        viewModel.updatePdfReadingState(viewer.entry.id, pg, marks)
+                    },
+                    onClose = { viewModel.fileTools.closeViewer() }
+                )
+            }
+            is ActiveFileViewer.Text -> {
+                TextViewerScreen(
+                    entry = viewer.entry,
+                    uri = viewer.uri,
+                    isRtf = viewer.isRtf,
+                    onToast = { viewModel.showToast(it) },
+                    onClose = { viewModel.fileTools.closeViewer() }
+                )
+            }
+            is ActiveFileViewer.Image -> {
+                ImageViewerScreen(
+                    entry = viewer.entry,
+                    uri = viewer.uri,
+                    onClose = { viewModel.fileTools.closeViewer() }
+                )
+            }
+            is ActiveFileViewer.Archive -> {
+                ArchiveManagerScreen(
+                    title = viewer.title,
+                    archiveUri = viewer.uri,
+                    state = archiveState,
+                    libraryState = state,
+                    onPreviewEntry = { entryPath -> viewModel.fileTools.previewZipEntry(viewer.uri, entryPath) },
+                    onDismissPreview = { viewModel.fileTools.dismissZipPreview() },
+                    onExtractToFolder = { destFolderId, strategy ->
+                        viewModel.fileTools.extractArchiveToLibrary(viewer.uri, destFolderId, strategy)
+                    },
+                    onCancelOperation = { viewModel.fileTools.cancelArchiveJob() },
+                    onClose = { viewModel.fileTools.closeViewer() }
+                )
+            }
+            is ActiveFileViewer.Apk -> {
+                val externalIntent = viewModel.fileTools.buildExternalOpenIntent(viewer.entry)
+                ApkInspectorDialog(
+                    entry = viewer.entry,
+                    info = viewer.info,
+                    onOpenExternal = {
+                        viewModel.fileTools.closeViewer()
+                        if (externalIntent != null) {
+                            try {
+                                context.startActivity(externalIntent)
+                            } catch (_: Exception) {
+                                viewModel.showToast("Cannot launch external installer/viewer.")
+                            }
+                        } else {
+                            viewModel.showToast("No external handler available for this APK.")
+                        }
+                    },
+                    onDismiss = { viewModel.fileTools.closeViewer() }
+                )
+            }
+            is ActiveFileViewer.ExternalFallback -> {
+                val externalIntent = viewModel.fileTools.buildExternalOpenIntent(viewer.entry)
+                ExternalViewerFallbackDialog(
+                    entry = viewer.entry,
+                    canOpenExternal = externalIntent != null,
+                    onOpenExternal = {
+                        viewModel.fileTools.closeViewer()
+                        if (externalIntent != null) {
+                            try {
+                                context.startActivity(externalIntent)
+                            } catch (_: Exception) {
+                                viewModel.showToast("No compatible viewer app found.")
+                            }
+                        }
+                    },
+                    onDismiss = { viewModel.fileTools.closeViewer() }
+                )
+            }
+            null -> {}
+        }
+
         importSheetTargetFolder?.let { targetFolder ->
             ImportBottomSheet(
                 onDismiss = { importSheetTargetFolder = null },
+                onPickPhotosAndVideos = { onLaunchPhotoPicker(targetFolder) },
                 onPickFiles = { onLaunchFilePicker(targetFolder) },
                 onImportFolderCopy = { onLaunchFolderCopyPicker(targetFolder) },
                 onLinkExternalFolder = onLaunchLinkExternalFolder

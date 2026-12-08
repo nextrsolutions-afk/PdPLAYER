@@ -17,17 +17,21 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.example.data.DocumentHelper
 import com.example.data.LibraryRepository
 import com.example.data.LibraryState
 import com.example.data.PlaybackGestures
 import com.example.data.SubtitleCue
 import com.example.data.SubtitleParser
+import com.example.model.FileCategory
+import com.example.model.FileEntry
+import com.example.model.FileTypeRegistry
 import com.example.model.ImportSummary
 import com.example.model.MediaItem
-import com.example.model.MediaKind
 import com.example.model.ROOT_FOLDER_ID
 import com.example.model.RepeatMode
 import com.example.model.ThemeMode
+import com.example.model.ViewerCapability
 import com.example.player.PlaybackService
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.Dispatchers
@@ -75,7 +79,7 @@ data class PlayerUiState(
 
 class LibraryViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val repository = LibraryRepository(application)
+    val repository = LibraryRepository(application)
     val libraryState: StateFlow<LibraryState> = repository.state
 
     private val _playerState = MutableStateFlow(PlayerUiState())
@@ -86,6 +90,13 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     private val _importing = MutableStateFlow(false)
     val importing: StateFlow<Boolean> = _importing.asStateFlow()
+
+    val fileTools = FileToolsDelegate(
+        application = application,
+        repository = repository,
+        scope = viewModelScope,
+        showToast = { msg -> _toastMessage.value = msg }
+    )
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private val _controllerFlow = MutableStateFlow<MediaController?>(null)
@@ -198,7 +209,6 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 controller.addListener(playerListener)
                 _controllerFlow.value = controller
             } catch (_: Exception) {
-                // Service binding retry on playback open if needed
             }
         }, ContextCompat.getMainExecutor(context))
     }
@@ -223,7 +233,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 val summary = repository.importUris(uris, folderId)
                 notifyImportSummary(summary)
             } catch (e: Exception) {
-                _toastMessage.value = "Could not import media: ${e.message ?: "Unknown error"}"
+                _toastMessage.value = "Could not import files: ${e.message ?: "Unknown error"}"
             } finally {
                 _importing.value = false
             }
@@ -250,7 +260,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             try {
                 val summary = repository.linkExternalFolder(treeUri)
                 if (summary.importedCount > 0) {
-                    _toastMessage.value = "Linked ${summary.importedCount} media files from external folder."
+                    _toastMessage.value = "Linked ${summary.importedCount} files from external folder."
                 } else if (summary.issues.isNotEmpty()) {
                     _toastMessage.value = summary.issues.first().message
                 } else {
@@ -290,9 +300,59 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             parts.add("${summary.issues.size} failed")
         }
         _toastMessage.value = if (parts.isEmpty()) {
-            "No supported media files were found."
+            "No files were added."
         } else {
             parts.joinToString(" · ") + "."
+        }
+    }
+
+    fun openFileEntry(entry: FileEntry, queueContext: List<FileEntry> = emptyList()) {
+        val uri = repository.resolveFileUri(entry)
+        if (uri == null) {
+            _toastMessage.value = if (entry.isLinkedExternal) {
+                "Permission to this external file was revoked or it was moved."
+            } else {
+                "This file is no longer available in local storage."
+            }
+            return
+        }
+
+        viewModelScope.launch { repository.recordOpened(entry.id, entry.durationMs) }
+
+        val typeInfo = FileTypeRegistry.classify(entry.name, entry.mimeType)
+        when (typeInfo.viewerCapability) {
+            ViewerCapability.IN_APP_MEDIA -> {
+                val mediaQueue = queueContext.mapNotNull { it.toMediaItemOrNull() }
+                    .ifEmpty { listOfNotNull(entry.toMediaItemOrNull()) }
+                val idx = mediaQueue.indexOfFirst { it.id == entry.id }.coerceAtLeast(0)
+                if (mediaQueue.isNotEmpty()) {
+                    openPlayer(mediaQueue, idx)
+                }
+            }
+            ViewerCapability.IN_APP_PDF -> {
+                fileTools.openViewer(ActiveFileViewer.Pdf(entry, uri))
+            }
+            ViewerCapability.IN_APP_TEXT -> {
+                fileTools.openViewer(ActiveFileViewer.Text(entry, uri, isRtf = typeInfo.extension == "rtf"))
+            }
+            ViewerCapability.IN_APP_IMAGE -> {
+                fileTools.openViewer(ActiveFileViewer.Image(entry, uri))
+            }
+            ViewerCapability.IN_APP_ARCHIVE -> {
+                fileTools.openViewer(ActiveFileViewer.Archive(entry, uri, entry.name))
+            }
+            ViewerCapability.IN_APP_APK_INFO -> {
+                viewModelScope.launch {
+                    val info = withContext(Dispatchers.IO) {
+                        val file = repository.resolveLocalFile(entry)
+                        if (file != null) DocumentHelper.inspectApk(getApplication(), file, entry.name) else null
+                    }
+                    fileTools.openViewer(ActiveFileViewer.Apk(entry, info))
+                }
+            }
+            ViewerCapability.EXTERNAL_ONLY -> {
+                fileTools.openViewer(ActiveFileViewer.ExternalFallback(entry, uri))
+            }
         }
     }
 
@@ -302,6 +362,13 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     fun createFolder(name: String, parentId: String) {
         runLibraryAction { repository.createFolder(name, parentId) }
+    }
+
+    fun createTextFile(name: String, content: String, folderId: String) {
+        runLibraryAction {
+            val created = repository.createTextFile(name, content, folderId)
+            _toastMessage.value = "Created ${created.name}"
+        }
     }
 
     fun renameFolder(id: String, name: String) {
@@ -324,8 +391,52 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         runLibraryAction { repository.moveItems(ids, folderId) }
     }
 
+    fun copyItems(ids: Set<String>, targetFolderId: String) {
+        runLibraryAction {
+            val count = repository.copyItems(ids, targetFolderId)
+            _toastMessage.value = "Copied $count ${if (count == 1) "file" else "files"}."
+        }
+    }
+
     fun deleteItems(ids: Set<String>) {
-        runLibraryAction { repository.deleteItems(ids) }
+        runLibraryAction {
+            repository.deleteItems(ids)
+            fileTools.removeDeletedIdsFromScanResults(ids)
+        }
+    }
+
+    fun restoreFromRecycleBin(recycleIds: Set<String>) {
+        runLibraryAction {
+            val restored = repository.restoreFromRecycleBin(recycleIds)
+            _toastMessage.value = "Restored $restored ${if (restored == 1) "file" else "files"}."
+        }
+    }
+
+    fun permanentlyDeleteFromRecycleBin(recycleIds: Set<String>) {
+        runLibraryAction {
+            repository.permanentlyDeleteFromRecycleBin(recycleIds)
+            _toastMessage.value = "Permanently deleted."
+        }
+    }
+
+    fun emptyRecycleBin() {
+        runLibraryAction {
+            repository.emptyRecycleBin()
+            _toastMessage.value = "Recycle Bin emptied."
+        }
+    }
+
+    fun exportEntriesToSaf(entryIds: Set<String>, targetTreeUri: Uri) {
+        runLibraryAction {
+            val count = repository.exportEntriesToSafDirectory(entryIds, targetTreeUri)
+            _toastMessage.value = "Exported $count ${if (count == 1) "file" else "files"} to selected folder."
+        }
+    }
+
+    fun updatePdfReadingState(fileId: String, lastPage: Int, bookmarks: List<Int>) {
+        viewModelScope.launch {
+            repository.updatePdfReadingState(fileId, lastPage, bookmarks)
+        }
     }
 
     fun createPlaylist(name: String, initialIds: List<String> = emptyList()) {

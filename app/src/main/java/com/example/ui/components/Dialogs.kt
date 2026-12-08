@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,14 +16,19 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -30,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,12 +45,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.model.ApkInspectionInfo
+import com.example.model.FileEntry
+import com.example.model.FileTypeRegistry
 import com.example.model.LibraryFolder
 import com.example.model.MediaItem
 import com.example.model.MediaKind
 import com.example.model.SavedPlaylist
 import com.example.model.formatBytes
+import com.example.model.formatDateTime
 import com.example.model.formatDuration
+import com.example.ui.theme.JetBrainsMonoFamily
+import kotlinx.coroutines.launch
 
 @Composable
 fun TextPromptDialog(
@@ -95,9 +108,66 @@ fun TextPromptDialog(
 }
 
 @Composable
+fun CreateTextFileDialog(
+    onCancel: () -> Unit,
+    onCreate: (String, String) -> Unit
+) {
+    var fileName by remember { mutableStateOf("note.txt") }
+    var content by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onCancel,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                text = "New text file",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = fileName,
+                    onValueChange = { fileName = it },
+                    label = { Text("File name (.txt, .md, .csv)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = content,
+                    onValueChange = { content = it },
+                    label = { Text("Initial content") },
+                    minLines = 3,
+                    maxLines = 6,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onCreate(fileName, content) },
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("Create")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancel) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
 fun ConfirmDialog(
     title: String,
     message: String,
+    confirmLabel: String = "Confirm",
+    isDestructive: Boolean = false,
     onCancel: () -> Unit,
     onConfirm: () -> Unit
 ) {
@@ -122,13 +192,15 @@ fun ConfirmDialog(
             Button(
                 onClick = onConfirm,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.primary
+                    containerColor = if (isDestructive) MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+                    else MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = if (isDestructive) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.primary
                 ),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.testTag("confirm_dialog_button")
             ) {
-                Text("Confirm", fontWeight = FontWeight.SemiBold)
+                Text(confirmLabel, fontWeight = FontWeight.SemiBold)
             }
         },
         dismissButton = {
@@ -141,6 +213,7 @@ fun ConfirmDialog(
 
 @Composable
 fun MoveToFolderDialog(
+    title: String = "Move to folder",
     folders: List<LibraryFolder>,
     folderPathProvider: (String) -> List<LibraryFolder>,
     onCancel: () -> Unit,
@@ -151,7 +224,7 @@ fun MoveToFolderDialog(
         containerColor = MaterialTheme.colorScheme.surface,
         title = {
             Text(
-                text = "Move to folder",
+                text = title,
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -336,4 +409,225 @@ fun DetailsBottomSheet(
             )
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FileEntryDetailsSheet(
+    entry: FileEntry,
+    folderPathLabel: String,
+    onComputeSha256: suspend () -> String?,
+    onDismiss: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var hashValue by remember(entry.id) { mutableStateOf(entry.contentHash) }
+    var computingHash by remember { mutableStateOf(false) }
+    val typeInfo = FileTypeRegistry.classify(entry.name, entry.mimeType)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 8.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = entry.name,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = "${entry.category.label} · ${typeInfo.viewerCapability.label}",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+            DetailLine("Size", "${formatBytes(entry.sizeBytes)} (${entry.sizeBytes} bytes)")
+            DetailLine("MIME type", entry.mimeType)
+            DetailLine("Location", if (entry.isLinkedExternal) "Linked SAF ($folderPathLabel)" else "App Library / $folderPathLabel")
+            DetailLine("Modified", formatDateTime(entry.modifiedAt.takeIf { it > 0L } ?: entry.addedAt))
+            DetailLine("Created / Added", formatDateTime(entry.createdAt.takeIf { it > 0L } ?: entry.addedAt))
+            if (entry.durationMs > 0L) {
+                DetailLine("Duration", formatDuration(entry.durationMs))
+            }
+            if (entry.lastPdfPage > 0) {
+                DetailLine("PDF position", "Page ${entry.lastPdfPage + 1} (${entry.pdfBookmarks.size} bookmarks)")
+            }
+
+            if (!hashValue.isNullOrBlank()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        text = "SHA-256 checksum",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = hashValue ?: "",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            } else {
+                OutlinedButton(
+                    onClick = {
+                        computingHash = true
+                        scope.launch {
+                            hashValue = onComputeSha256()
+                            computingHash = false
+                        }
+                    },
+                    enabled = !computingHash,
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    if (computingHash) {
+                        CircularProgressIndicator(modifier = Modifier.width(16.dp).height(16.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Computing SHA-256…")
+                    } else {
+                        Icon(Icons.Filled.VerifiedUser, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Verify SHA-256 checksum")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailLine(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(end = 16.dp)
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@Composable
+fun ApkInspectorDialog(
+    entry: FileEntry,
+    info: ApkInspectionInfo?,
+    onOpenExternal: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                text = info?.appLabel ?: entry.name,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        },
+        text = {
+            if (info == null) {
+                Text(
+                    text = "This APK archive could not be parsed locally, or it is stored via an external SAF URI that requires copying to local storage first.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DetailLine("Package", info.packageName)
+                    DetailLine("Version", "${info.versionName} (${info.versionCode})")
+                    DetailLine("APK Size", formatBytes(info.sizeBytes))
+                    info.minSdk?.let { DetailLine("Min SDK", "API $it") }
+                    info.targetSdk?.let { DetailLine("Target SDK", "API $it") }
+                    DetailLine("Permissions", "${info.permissionsCount} declared")
+                    Text(
+                        text = "PD PLAYER inspects APK metadata safely without requesting package-install privileges.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onOpenExternal) {
+                Icon(Icons.Filled.OpenInNew, contentDescription = null)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Open externally")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        }
+    )
+}
+
+@Composable
+fun ExternalViewerFallbackDialog(
+    entry: FileEntry,
+    canOpenExternal: Boolean,
+    onOpenExternal: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                text = entry.name,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = if (canOpenExternal) {
+                        "PD PLAYER does not include an embedded renderer for ${FileTypeRegistry.extensionOf(entry.name).uppercase()} (${entry.mimeType}). You can open it with a compatible viewer app installed on your device."
+                    } else {
+                        "No compatible viewer app was found on this device for ${FileTypeRegistry.extensionOf(entry.name).uppercase()} (${entry.mimeType})."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                DetailLine("Size", formatBytes(entry.sizeBytes))
+                DetailLine("Modified", formatDateTime(entry.modifiedAt.takeIf { it > 0L } ?: entry.addedAt))
+            }
+        },
+        confirmButton = {
+            if (canOpenExternal) {
+                Button(onClick = onOpenExternal, shape = RoundedCornerShape(12.dp)) {
+                    Icon(Icons.Filled.OpenInNew, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Open with app")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        }
+    )
 }

@@ -8,6 +8,7 @@ import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
@@ -26,6 +27,14 @@ class MainActivity : ComponentActivity() {
     private var isInPipMode by mutableStateOf(false)
     private var pendingImportFolderId: String = ROOT_FOLDER_ID
     private var pendingFolderCopyMode: Boolean = true
+
+    private val photoPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.importFiles(uris, pendingImportFolderId)
+        }
+    }
 
     private val openFilesLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -66,9 +75,15 @@ class MainActivity : ComponentActivity() {
                 LibraryShell(
                     viewModel = viewModel,
                     isInPipMode = isInPipMode,
+                    onLaunchPhotoPicker = { folderId ->
+                        pendingImportFolderId = folderId
+                        photoPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                        )
+                    },
                     onLaunchFilePicker = { folderId ->
                         pendingImportFolderId = folderId
-                        openFilesLauncher.launch(arrayOf("video/*", "audio/*"))
+                        openFilesLauncher.launch(arrayOf("*/*"))
                     },
                     onLaunchFolderCopyPicker = { folderId ->
                         pendingImportFolderId = folderId
