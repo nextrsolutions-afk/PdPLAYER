@@ -4,18 +4,18 @@ PD PLAYER is being built as a local-first Android and iOS media player with a fi
 
 ## Current state
 
-- Source implementation for media import from selected files or a user-selected device folder, local library persistence, videos/music filters, nested folders, recents, favorites, search, sorting, multi-select, rename, duplicate, move between app folders, delete, playback resume, speed selection, horizontal seek gestures, double-tap seek/playback, vertical brightness/volume gestures, external SRT/VTT subtitles, orientation toggle, and theme selection. Folder deletion reparents child folders and imported files to the deleted folder's parent, adding a suffix to child names when needed to prevent collisions. Existing flat folder indexes migrate to root-level folders. All 19 unit/widget tests pass, and `flutter analyze` reports no issues.
+- Source implementation for media import from selected files or a user-selected device folder, local library persistence, videos/music filters, nested folders, recents, favorites, search, sorting, multi-select, rename, duplicate, move between app folders, delete, playback resume, speed selection, horizontal seek gestures, double-tap seek/playback, vertical brightness/volume gestures, external SRT/VTT subtitles, orientation toggle, and theme selection. Folder deletion reparents child folders and imported files to the deleted folder's parent, adding a suffix to child names when needed to prevent collisions. Existing flat folder indexes migrate to root-level folders. All 21 unit/widget tests pass, and `flutter analyze` reports no issues.
 - Standard Android and iOS project shells are generated. Flutter 3.50.0 / Dart 3.14.0 are installed on D:. No Android SDK, Java, or adb is installed. The user chose not to accept Android SDK license terms, so no Android SDK platform packages or APK were installed/built.
 - The generated iOS project currently targets iOS 15.0. It still needs a Mac with Xcode for a real iOS build.
 - User-selected folder import now scans supported media in that folder and its subfolders, then imports app-private copies. Persistent folder access, background rescanning, and browsing provider folders in place are not implemented; the file manager still operates on app-imported copies.
-- Embedded subtitle/audio-track selection, picture-in-picture, background audio controls, and system media-session integration are pending. External SRT/VTT captions and brightness/volume gestures have source support, but native build and device behavior remain unverified.
+- Audio files now use a background-capable player with Android media notification and iOS lock-screen/control-center support. Embedded audio/subtitle track selection and picture-in-picture are pending. External SRT/VTT captions and brightness/volume gestures have source support, but native build and device behavior remain unverified.
 - No APK, IPA, or device verification is claimed.
 
 ## Build prerequisites
 
 For Android builds, install a compatible JDK and Android SDK, and accept the applicable Android SDK license terms. This chat stopped before that acceptance, so no APK is included. The current shell uses Flutter 3.50 and stores the Flutter SDK on D:. iOS builds require macOS, Xcode, and Apple's applicable signing setup.
 
-The current dependencies are Flutter-published BSD-3-Clause packages (`material_ui`, `video_player`, `path_provider`, and `shared_preferences`) plus the MIT-licensed `file_picker`. They are free to use; no account, network service, ads, or paid API is required by the app. The app itself does not upload files; device backup behavior remains controlled by the operating system.
+The current dependencies are Flutter-published open-source packages (`material_ui`, `video_player`, `path_provider`, `shared_preferences`, `just_audio`, and `just_audio_background`) plus the MIT-licensed `file_picker`. They are free to use; no account, network service, ads, or paid API is required by the app. The app itself does not upload files; device backup behavior remains controlled by the operating system.
 
 ## Run and verify when the toolchain is available
 
@@ -41,6 +41,8 @@ lib/
   main.dart
   models/media_item.dart
   services/library_controller.dart
+  services/audio_resume.dart
+  services/background_audio_playback.dart
   services/playback_gestures.dart
   screens/library_shell.dart
   screens/player_screen.dart
@@ -51,6 +53,7 @@ test/
   media_tile_test.dart
   library_controller_test.dart
   playback_gestures_test.dart
+  audio_resume_test.dart
 integration_test/
   app_smoke_test.dart
 ```

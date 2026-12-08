@@ -3,12 +3,16 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:just_audio/just_audio.dart' as ja;
+import 'package:just_audio_background/just_audio_background.dart' as bg;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
 
 import '../models/media_item.dart';
 import '../services/library_controller.dart';
+import '../services/audio_resume.dart';
+import '../services/background_audio_playback.dart';
 import '../services/player_device_controls.dart';
 import '../services/playback_gestures.dart';
 import '../services/subtitles.dart';
@@ -32,6 +36,8 @@ class PlayerScreen extends StatefulWidget {
 class _PlayerScreenState extends State<PlayerScreen>
     with WidgetsBindingObserver {
   VideoPlayerController? _player;
+  ja.AudioPlayer? _audioPlayer;
+  StreamSubscription<ja.PlayerState>? _audioStateSubscription;
   Timer? _saveTimer;
   Timer? _uiTimer;
   late int _index;
@@ -58,6 +64,18 @@ class _PlayerScreenState extends State<PlayerScreen>
   String? _activeSubtitle;
 
   MediaItem get _item => widget.queue[_index];
+  Duration get _position => _item.kind == MediaKind.audio
+      ? _audioPlayer?.position ?? Duration.zero
+      : _player?.value.position ?? Duration.zero;
+  Duration get _duration => _item.kind == MediaKind.audio
+      ? _audioPlayer?.duration ?? Duration(milliseconds: _item.durationMs)
+      : _player?.value.duration ?? Duration.zero;
+  bool get _isInitialized => _item.kind == MediaKind.audio
+      ? _audioPlayer?.duration != null
+      : _player?.value.isInitialized == true;
+  bool get _isPlaying => _item.kind == MediaKind.audio
+      ? _audioPlayer?.playing == true
+      : _player?.value.isPlaying == true;
 
   @override
   void initState() {
@@ -72,14 +90,25 @@ class _PlayerScreenState extends State<PlayerScreen>
       (_) => _savePosition(),
     );
     _uiTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
-      final player = _player;
-      if (!mounted || player?.value.isPlaying != true) return;
+      if (!mounted || !_isPlaying) return;
       if (_controlsVisible && !_locked) setState(() {});
-      _updateSubtitleCue(player!.value.position);
+      if (_item.kind == MediaKind.video) _updateSubtitleCue(_position);
     });
   }
 
   Future<void> _loadItem() async {
+    final previousAudio = _audioPlayer;
+    if (_item.kind != MediaKind.audio) {
+      _audioPlayer = null;
+      final audioToStop =
+          previousAudio ??
+          (BackgroundAudioPlayback.hasInstance
+              ? BackgroundAudioPlayback.instance.player
+              : null);
+      await audioToStop?.stop();
+      await _audioStateSubscription?.cancel();
+      _audioStateSubscription = null;
+    }
     final old = _player;
     _player = null;
     await old?.dispose();
@@ -92,6 +121,33 @@ class _PlayerScreenState extends State<PlayerScreen>
     });
     final item = _item;
     try {
+      if (item.kind == MediaKind.audio) {
+        final audio = BackgroundAudioPlayback.instance.player;
+        _audioPlayer = audio;
+        _audioStateSubscription ??= audio.playerStateStream.listen((_) {
+          if (mounted) setState(() {});
+        });
+        final duration = await audio.setAudioSource(
+          ja.AudioSource.file(
+            widget.library.pathFor(item),
+            tag: bg.MediaItem(
+              id: item.id,
+              title: item.name,
+              album: 'PD PLAYER',
+            ),
+          ),
+        );
+        if (!mounted || item.id != _item.id || audio != _audioPlayer) return;
+        final resumeAt = resumePositionForAudio(item, duration);
+        if (resumeAt != null) await audio.seek(resumeAt);
+        await audio.setSpeed(_speed);
+        _volume = audio.volume;
+        await widget.library.recordOpened(item.id, duration: duration);
+        setState(() => _loading = false);
+        _startAudio(audio);
+        return;
+      }
+
       final player = VideoPlayerController.file(
         File(widget.library.pathFor(item)),
       );
@@ -121,6 +177,11 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   Future<void> _savePosition() async {
+    final audio = _audioPlayer;
+    if (_item.kind == MediaKind.audio && audio != null) {
+      await widget.library.saveResumePosition(_item.id, audio.position);
+      return;
+    }
     final player = _player;
     if (player == null || !player.value.isInitialized) return;
     await widget.library.saveResumePosition(_item.id, player.value.position);
@@ -138,21 +199,19 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   void _beginSeekDrag(DragStartDetails details) {
-    final player = _player;
-    if (_locked || player == null || !player.value.isInitialized) return;
+    if (_locked || !_isInitialized) return;
     _dragDistance = 0;
-    _dragStartPosition = player.value.position;
-    setState(() => _dragTarget = player.value.position);
+    _dragStartPosition = _position;
+    setState(() => _dragTarget = _position);
   }
 
   void _updateSeekDrag(DragUpdateDetails details) {
-    final player = _player;
     final start = _dragStartPosition;
-    if (_locked || player == null || start == null) return;
+    if (_locked || !_isInitialized || start == null) return;
     _dragDistance += details.delta.dx;
     final target = seekTargetForDrag(
       position: start,
-      duration: player.value.duration,
+      duration: _duration,
       dragDeltaX: _dragDistance,
       screenWidth: MediaQuery.sizeOf(context).width,
     );
@@ -160,44 +219,47 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   Future<void> _finishSeekDrag(DragEndDetails details) async {
-    final player = _player;
     final target = _dragTarget;
     setState(() {
       _dragStartPosition = null;
       _dragTarget = null;
     });
-    if (player == null || target == null || !player.value.isInitialized) return;
-    await player.seekTo(target);
+    if (target == null || !_isInitialized) return;
+    await _seekTo(target);
     _updateSubtitleCue(target);
   }
 
   Future<void> _handleDoubleTap() async {
     if (_locked) return;
-    final player = _player;
-    if (player == null || !player.value.isInitialized) return;
+    if (!_isInitialized) return;
     final width = MediaQuery.sizeOf(context).width;
     final x = _doubleTapPosition?.dx ?? width / 2;
     if (x < width * 0.34) {
       final target = seekTargetForTap(
-        position: player.value.position,
-        duration: player.value.duration,
+        position: _position,
+        duration: _duration,
         offsetSeconds: -10,
       );
-      await player.seekTo(target);
+      await _seekTo(target);
       _updateSubtitleCue(target);
       _showGestureMessage('−10 seconds');
     } else if (x > width * 0.66) {
       final target = seekTargetForTap(
-        position: player.value.position,
-        duration: player.value.duration,
+        position: _position,
+        duration: _duration,
         offsetSeconds: 10,
       );
-      await player.seekTo(target);
+      await _seekTo(target);
       _updateSubtitleCue(target);
       _showGestureMessage('+10 seconds');
     } else {
-      await _togglePlayback(player, player.value.isPlaying);
-      _showGestureMessage(player.value.isPlaying ? 'Playing' : 'Paused');
+      final wasPlaying = _isPlaying;
+      if (_item.kind == MediaKind.audio) {
+        await _toggleAudioPlayback();
+      } else {
+        await _togglePlayback(_player, wasPlaying);
+      }
+      _showGestureMessage(wasPlaying ? 'Paused' : 'Playing');
     }
   }
 
@@ -225,12 +287,13 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   void _beginLevelDrag(DragStartDetails details) {
     if (_locked) return;
-    final player = _player;
-    if (player == null || !player.value.isInitialized) return;
+    if (!_isInitialized) return;
     _brightnessDrag =
         details.localPosition.dx < MediaQuery.sizeOf(context).width / 2;
     if (_brightnessDrag && !_brightnessLoaded) return;
-    _levelDragStart = _brightnessDrag ? _brightness : _volume;
+    _levelDragStart = _brightnessDrag
+        ? _brightness
+        : (_audioPlayer?.volume ?? _player?.value.volume ?? _volume);
     _levelDragStartY = details.localPosition.dy;
   }
 
@@ -264,7 +327,11 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   Future<void> _setPlayerVolume(double value) async {
     try {
-      await _player?.setVolume(value);
+      if (_item.kind == MediaKind.audio) {
+        await _audioPlayer?.setVolume(value);
+      } else {
+        await _player?.setVolume(value);
+      }
     } on PlatformException {
       // Keep playback available if the native player rejects the change.
     }
@@ -356,7 +423,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
-      _player?.pause();
+      if (_item.kind == MediaKind.video) unawaited(_player?.pause());
       _savePosition();
     } else if (state == AppLifecycleState.resumed && mounted) {
       setState(() {});
@@ -369,6 +436,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _saveTimer?.cancel();
     _uiTimer?.cancel();
     _gestureMessageTimer?.cancel();
+    _audioStateSubscription?.cancel();
     _savePosition();
     _player?.dispose();
     if (_brightnessLoaded) unawaited(_restoreBrightness());
@@ -430,7 +498,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                 ),
               if (_error case final error?) _errorView(error),
               if (_controlsVisible && !_locked && !_loading && _error == null)
-                _controls(player),
+                isAudio ? _audioControls() : _controls(player),
               if (_activeSubtitle case final subtitle?)
                 Positioned(
                   left: 20,
@@ -532,6 +600,164 @@ class _PlayerScreenState extends State<PlayerScreen>
       ),
     ),
   );
+
+  Widget _audioControls() {
+    final player = _audioPlayer;
+    if (player == null) return const SizedBox.shrink();
+    return StreamBuilder<Duration>(
+      stream: player.positionStream,
+      initialData: player.position,
+      builder: (context, snapshot) {
+        final position = _scrubPosition ?? snapshot.data ?? Duration.zero;
+        final duration = player.duration ?? Duration.zero;
+        final maxMs = duration.inMilliseconds.clamp(1, 1 << 31);
+        return ColoredBox(
+          color: Colors.black.withValues(alpha: 0.36),
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 20, 10, 8),
+                child: Row(
+                  children: [
+                    IconButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      color: Colors.white,
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                    Expanded(
+                      child: Text(
+                        _item.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: _locked ? 'Unlock controls' : 'Lock controls',
+                      onPressed: () => setState(() {
+                        _locked = !_locked;
+                        _controlsVisible = !_locked;
+                      }),
+                      color: Colors.white,
+                      icon: Icon(
+                        _locked
+                            ? Icons.lock_open_rounded
+                            : Icons.lock_outline_rounded,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: _landscape ? 'Allow rotation' : 'Rotate screen',
+                      onPressed: _toggleOrientation,
+                      color: Colors.white,
+                      icon: const Icon(Icons.screen_rotation_rounded),
+                    ),
+                  ],
+                ),
+              ),
+              const Spacer(),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  IconButton(
+                    onPressed: () => _step(-1),
+                    color: Colors.white,
+                    iconSize: 34,
+                    icon: const Icon(Icons.skip_previous_rounded),
+                  ),
+                  const SizedBox(width: 26),
+                  IconButton.filled(
+                    onPressed: _toggleAudioPlayback,
+                    iconSize: 36,
+                    style: IconButton.styleFrom(
+                      backgroundColor: const Color(0xFF76E7B2),
+                      foregroundColor: Colors.black,
+                    ),
+                    icon: Icon(
+                      player.playing
+                          ? Icons.pause_rounded
+                          : Icons.play_arrow_rounded,
+                    ),
+                  ),
+                  const SizedBox(width: 26),
+                  IconButton(
+                    onPressed: () => _step(1),
+                    color: Colors.white,
+                    iconSize: 34,
+                    icon: const Icon(Icons.skip_next_rounded),
+                  ),
+                ],
+              ),
+              const Spacer(),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(22, 0, 22, 14),
+                child: Column(
+                  children: [
+                    Slider(
+                      min: 0,
+                      max: maxMs.toDouble(),
+                      value: position.inMilliseconds.clamp(0, maxMs).toDouble(),
+                      onChanged: duration <= Duration.zero
+                          ? null
+                          : (ms) => setState(
+                              () => _scrubPosition = Duration(
+                                milliseconds: ms.round(),
+                              ),
+                            ),
+                      onChangeEnd: (ms) async {
+                        await player.seek(Duration(milliseconds: ms.round()));
+                        if (mounted) setState(() => _scrubPosition = null);
+                      },
+                    ),
+                    Row(
+                      children: [
+                        Text(
+                          _time(position),
+                          style: const TextStyle(color: Colors.white70),
+                        ),
+                        const Spacer(),
+                        PopupMenuButton<double>(
+                          tooltip: 'Playback speed',
+                          initialValue: _speed,
+                          onSelected: (speed) async {
+                            setState(() => _speed = speed);
+                            await player.setSpeed(speed);
+                          },
+                          itemBuilder: (context) =>
+                              const <double>[0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+                                  .map(
+                                    (speed) => PopupMenuItem(
+                                      value: speed,
+                                      child: Text('${speed}×'),
+                                    ),
+                                  )
+                                  .toList(),
+                          child: Padding(
+                            padding: const EdgeInsets.all(8),
+                            child: Text(
+                              '${_speed}×',
+                              style: const TextStyle(color: Colors.white),
+                            ),
+                          ),
+                        ),
+                        const Spacer(),
+                        Text(
+                          _time(duration),
+                          style: const TextStyle(color: Colors.white70),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
 
   Widget _controls(VideoPlayerController? player) {
     final value = player?.value;
@@ -799,6 +1025,36 @@ class _PlayerScreenState extends State<PlayerScreen>
       await player?.play();
     }
     if (mounted) setState(() {});
+  }
+
+  Future<void> _toggleAudioPlayback() async {
+    final player = _audioPlayer;
+    if (player == null) return;
+    if (player.playing) {
+      await player.pause();
+    } else {
+      _startAudio(player);
+    }
+  }
+
+  void _startAudio(ja.AudioPlayer player) {
+    unawaited(
+      player.play().catchError((Object error, StackTrace stackTrace) {
+        if (mounted) {
+          setState(() {
+            _error = 'Audio playback stopped unexpectedly.\n$error';
+          });
+        }
+      }),
+    );
+  }
+
+  Future<void> _seekTo(Duration position) async {
+    if (_item.kind == MediaKind.audio) {
+      await _audioPlayer?.seek(position);
+    } else {
+      await _player?.seekTo(position);
+    }
   }
 
   String _time(Duration duration) {

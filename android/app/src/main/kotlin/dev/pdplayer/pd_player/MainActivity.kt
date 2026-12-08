@@ -6,15 +6,15 @@ import android.net.Uri
 import android.provider.Settings
 import android.provider.DocumentsContract
 import android.view.WindowManager
-import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import com.ryanheise.audioservice.AudioServiceActivity
 import java.io.File
 import java.io.IOException
 import java.util.Locale
 import java.util.UUID
 
-class MainActivity : FlutterActivity() {
+class MainActivity : AudioServiceActivity() {
     private val controlsChannelName = "pd_player/device_controls"
     private val externalMediaChannelName = "pd_player/external_media"
     private val folderImportRequestCode = 6204

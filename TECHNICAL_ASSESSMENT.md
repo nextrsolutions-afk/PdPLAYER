@@ -26,21 +26,21 @@ The free Flutter SDK was installed on D: after access to a dedicated tool direct
 
 ## Recommended architecture
 
-Use Flutter for shared navigation, library state, file operations over app-owned imports, preferences, and controls. Use the Flutter `video_player` plugin as the first playback layer: Flutter documents that its Android implementation uses ExoPlayer and its iOS implementation uses AVPlayer. Keep platform-specific extensions behind a playback interface for Media3 session/PiP/subtitle features and iOS AVFoundation background/audio-session behavior.
+Use Flutter for shared navigation, library state, file operations over app-owned imports, preferences, and controls. Keep video playback on `video_player`, which uses ExoPlayer on Android and AVPlayer on iOS. Audio-only playback uses `just_audio` with `just_audio_background` for system media controls and background playback. Embedded track selection and PiP still need platform-specific work.
 
-The chosen `video_player` 2.14.1 package requires Flutter 3.41/Dart 3.12 or newer and documents Android API 24 / iOS 13 minimums. The current stable Flutter 3.50 bundle meets that constraint. The manifest allows `file_picker` 13.4.1 or later within v13; the lockfile resolves 13.5.0. These packages and `material_ui` are free/open-source.
+The chosen `video_player` 2.14.1 package requires Flutter 3.41/Dart 3.12 or newer and documents Android API 24 / iOS 13 minimums. The current stable Flutter 3.50 bundle meets that constraint. The lockfile resolves `just_audio` 0.10.6 and the pre-release `just_audio_background` 0.0.1-beta.17; both are free/open-source. The manifest allows `file_picker` 13.4.1 or later within v13; the lockfile resolves 13.5.0.
 
 Use native user-selected access for files. Android's Storage Access Framework can grant persistent access to selected files or trees. On iOS, use `UIDocumentPickerViewController` and correctly manage security-scoped URLs and bookmarks. Migrate library metadata to SQLite before scaling to very large libraries; the initial foundation uses a compact local JSON index and app-private media copies.
 
 ## Free-budget limits
 
-All selected packages are free/open-source and no paid backend is needed. Device codec support varies, especially for MKV, AVI, FLAC, and less common codecs. Background audio, picture-in-picture, external subtitles, multi-track selection, and advanced gesture controls require additional native work and device testing. Apple's signing and distribution rules still apply even when the app source and tools are free.
+All selected packages are free/open-source and no paid backend is needed. Device codec support varies, especially for MKV, AVI, FLAC, and less common codecs. Background audio now has source support for audio files; picture-in-picture, embedded multi-track selection, and native device testing remain. Apple's signing and distribution rules still apply even when the app source and tools are free.
 
 ## Development phases
 
 1. **Foundation (started):** Local import and playback, app-private library, folders, recents/favorites, file operations within the app library, navigation, themes, and base tests.
 2. **Native storage:** Android SAF directory traversal and supported copy/move/delete operations; iOS document-provider directories, scoped access persistence, and provider capability handling.
-3. **Playback controls:** Media3/AVFoundation track and subtitle selection, background audio/session controls, PiP, gesture controls, orientation/lifecycle handling, and clear decoder errors.
+3. **Playback controls:** Background audio source support for audio tracks is implemented with just_audio; embedded Media3/AVFoundation track selection, PiP, gesture controls, orientation/lifecycle handling, and clear decoder errors remain.
 4. **Verification and release:** Unit/widget/integration/file-operation/permission/lifecycle/playback tests, low-memory and large-library profiling, Android APK build and physical-device verification, then iOS simulator/device build and signing on a Mac.
 
 ## Feature tracking
@@ -49,12 +49,13 @@ All selected packages are free/open-source and no paid backend is needed. Device
 | --- | --- |
 | Local imported media playback | Implemented in source; not run here |
 | Playback resume, speed/seek controls, horizontal seek and double-tap seek, vertical brightness/volume gestures, external SRT/VTT subtitles | Implemented in Flutter and Android/iOS source; helper logic tested; native build and device playback not run here |
-| Local JSON library, nested folders, recents, favorites | Implemented in source; covered by 19 unit/widget tests; not run on a device here |
+| Local JSON library, nested folders, recents, favorites | Implemented in source; covered by 21 unit/widget tests; not run on a device here |
 | Manage imported files (rename, duplicate, move, delete, multi-select) | Implemented in source; not run here |
 | User-selected folder import | Implemented with Android SAF and iOS security-scoped folder access; Flutter tests pass, native builds/device behavior not verified |
 | Persistent external folder access and full device library scanning | Pending native permission/bookmark and provider-browser work |
-| Embedded multi-audio/subtitle tracks, PiP, background audio session | Pending native implementations |
-| Automated and device tests | 19 unit/widget tests pass; `flutter analyze` clean; integration and native folder/playback checks require platform toolchains/devices |
+| Background audio with media controls for audio files | Implemented in source with `just_audio` and `just_audio_background`; native build and lock-screen/device behavior not verified |
+| Embedded multi-audio/subtitle tracks, PiP | Pending native implementations |
+| Automated and device tests | 21 unit/widget tests pass; `flutter analyze` clean; integration and native folder/playback checks require platform toolchains/devices |
 | Android APK / iOS build | APK not built because Android SDK license acceptance was declined; iOS still requires a Mac |
 
 ## References
