@@ -1,0 +1,5 @@
+{
+  "name": "PD PLAYER",
+  "description": "A local-first media library and player for audio and video files.",
+  "requestFramePermissions": []
+}
