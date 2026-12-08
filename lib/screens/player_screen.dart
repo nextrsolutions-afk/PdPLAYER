@@ -12,6 +12,7 @@ import 'package:video_player/video_player.dart';
 import '../models/media_item.dart';
 import '../services/library_controller.dart';
 import '../services/audio_resume.dart';
+import '../services/audio_track_labels.dart';
 import '../services/background_audio_playback.dart';
 import '../services/player_device_controls.dart';
 import '../services/playback_gestures.dart';
@@ -217,6 +218,90 @@ class _PlayerScreenState extends State<PlayerScreen>
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Picture-in-picture is unavailable here.')),
     );
+  }
+
+  Future<void> _selectAudioTrack() async {
+    final player = _player;
+    if (player?.value.isInitialized != true) return;
+    if (!player!.isAudioTrackSupportAvailable()) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Audio track selection is unavailable on this device.'),
+        ),
+      );
+      return;
+    }
+
+    try {
+      final tracks = await player.getAudioTracks();
+      if (!mounted) return;
+      if (tracks.length < 2) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('This video has no alternate audio tracks.'),
+          ),
+        );
+        return;
+      }
+
+      final selectedTrackId = await showModalBottomSheet<String>(
+        context: context,
+        backgroundColor: const Color(0xFF202627),
+        builder: (sheetContext) => SafeArea(
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(20, 20, 20, 8),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      'Audio tracks',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+                for (var index = 0; index < tracks.length; index++)
+                  ListTile(
+                    leading: Icon(
+                      tracks[index].isSelected
+                          ? Icons.radio_button_checked_rounded
+                          : Icons.radio_button_unchecked_rounded,
+                      color: const Color(0xFF76E7B2),
+                    ),
+                    title: Text(
+                      audioTrackTitle(tracks[index], index),
+                      style: const TextStyle(color: Colors.white),
+                    ),
+                    subtitle: audioTrackDescription(tracks[index]).isEmpty
+                        ? null
+                        : Text(
+                            audioTrackDescription(tracks[index]),
+                            style: const TextStyle(color: Colors.white70),
+                          ),
+                    onTap: () =>
+                        Navigator.of(sheetContext).pop(tracks[index].id),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+      if (selectedTrackId == null || !mounted) return;
+      await player.selectAudioTrack(selectedTrackId);
+    } on Object {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not load or change the audio track.'),
+        ),
+      );
+    }
   }
 
   void _onPictureInPictureChanged(bool isInPictureInPicture) {
@@ -884,6 +969,13 @@ class _PlayerScreenState extends State<PlayerScreen>
                     ),
                   ),
                 ),
+                if (isVideo(_item))
+                  IconButton(
+                    tooltip: 'Audio tracks',
+                    onPressed: _selectAudioTrack,
+                    color: Colors.white,
+                    icon: const Icon(Icons.audiotrack_rounded),
+                  ),
                 if (isVideo(_item))
                   PopupMenuButton<String>(
                     tooltip: 'Subtitles',
