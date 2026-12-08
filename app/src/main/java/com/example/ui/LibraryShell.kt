@@ -68,6 +68,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,15 +77,21 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.MediaItem
 import com.example.model.MediaKind
 import com.example.model.ROOT_FOLDER_ID
+import com.example.ui.components.ApkInspectorDialog
+import com.example.ui.components.ExternalViewerFallbackDialog
 import com.example.ui.components.ImportBottomSheet
 import com.example.ui.components.ImportingProgressDialog
 import com.example.ui.components.LibraryLoadingSkeleton
 import com.example.ui.components.rememberReducedMotion
+import com.example.ui.screens.ArchiveManagerScreen
 import com.example.ui.screens.FileManagerScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.ImageViewerScreen
 import com.example.ui.screens.MediaCategoryScreen
+import com.example.ui.screens.PdfViewerScreen
 import com.example.ui.screens.PlayerScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.TextViewerScreen
 
 enum class LibraryTab(
     val label: String,
@@ -103,17 +110,21 @@ fun LibraryShell(
     viewModel: LibraryViewModel,
     isInPipMode: Boolean,
     onLaunchFilePicker: (String) -> Unit,
+    onLaunchPhotoPicker: (String) -> Unit = {},
     onLaunchFolderCopyPicker: (String) -> Unit,
     onLaunchLinkExternalFolder: () -> Unit,
     onLaunchSubtitlePicker: () -> Unit,
     onEnterPip: () -> Unit,
     onEnsureNotificationPermissionIfNeeded: (MediaKind) -> Unit = {}
 ) {
+    val context = LocalContext.current
     val state by viewModel.libraryState.collectAsStateWithLifecycle()
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val controller by viewModel.controllerFlow.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val importing by viewModel.importing.collectAsStateWithLifecycle()
+    val activeViewer by viewModel.fileTools.activeViewer.collectAsStateWithLifecycle()
+    val archiveState by viewModel.fileTools.archive.collectAsStateWithLifecycle()
     val reducedMotion = rememberReducedMotion()
 
     var currentTab by remember { mutableStateOf(LibraryTab.HOME) }
@@ -282,7 +293,25 @@ fun LibraryShell(
                                             onAddToPlaylist = { plId, itemId -> viewModel.addToPlaylist(plId, itemId) },
                                             onRemoveFromPlaylist = { plId, itemId -> viewModel.removeFromPlaylist(plId, itemId) },
                                             onDeletePlaylist = { plId -> viewModel.deletePlaylist(plId) },
-                                            thumbnailLoader = viewModel::loadThumbnail
+                                            thumbnailLoader = viewModel::loadThumbnail,
+                                            fileTools = viewModel.fileTools,
+                                            installedAppsRepo = viewModel.installedAppsRepo,
+                                            onOpenFileEntry = { entry, listContext ->
+                                                if (entry.mediaKindOrNull == MediaKind.AUDIO && state.preferences.backgroundAudioEnabled) {
+                                                    onEnsureNotificationPermissionIfNeeded(MediaKind.AUDIO)
+                                                }
+                                                viewModel.openFileEntry(entry, listContext)
+                                            },
+                                            onCopyItems = { ids, fid -> viewModel.copyItems(ids, fid) },
+                                            onCreateTextFile = { name, content, fid -> viewModel.createTextFile(name, content, fid) },
+                                            onRestoreFromRecycleBin = { ids -> viewModel.restoreFromRecycleBin(ids) },
+                                            onPermanentDeleteRecycleBin = { ids -> viewModel.permanentlyDeleteFromRecycleBin(ids) },
+                                            onEmptyRecycleBin = { viewModel.emptyRecycleBin() },
+                                            onLinkExternalFolder = onLaunchLinkExternalFolder,
+                                            onImportSafFile = { uri, fid -> viewModel.importFiles(listOf(uri), fid) },
+                                            onComputeSha256 = { entry -> viewModel.computeEntrySha256(entry) },
+                                            onToast = { viewModel.showToast(it) },
+                                            loadFileThumbnail = viewModel::loadFileThumbnail
                                         )
                                         LibraryTab.SETTINGS -> SettingsScreen(
                                             state = state,
@@ -344,9 +373,93 @@ fun LibraryShell(
             )
         }
 
+        when (val viewer = activeViewer) {
+            is ActiveFileViewer.Pdf -> {
+                PdfViewerScreen(
+                    entry = viewer.entry,
+                    uri = viewer.uri,
+                    onSaveReadingState = { pg, bms -> viewModel.savePdfReadingState(viewer.entry.id, pg, bms) },
+                    onClose = { viewModel.fileTools.closeViewer() }
+                )
+            }
+            is ActiveFileViewer.Text -> {
+                TextViewerScreen(
+                    entry = viewer.entry,
+                    uri = viewer.uri,
+                    isRtf = viewer.isRtf,
+                    onToast = { viewModel.showToast(it) },
+                    onClose = { viewModel.fileTools.closeViewer() }
+                )
+            }
+            is ActiveFileViewer.Image -> {
+                ImageViewerScreen(
+                    entry = viewer.entry,
+                    uri = viewer.uri,
+                    onClose = { viewModel.fileTools.closeViewer() }
+                )
+            }
+            is ActiveFileViewer.Archive -> {
+                ArchiveManagerScreen(
+                    title = viewer.title,
+                    archiveUri = viewer.uri,
+                    state = archiveState,
+                    libraryState = state,
+                    onPreviewEntry = { entryPath -> viewModel.fileTools.previewZipEntry(viewer.uri, entryPath) },
+                    onDismissPreview = { viewModel.fileTools.dismissZipPreview() },
+                    onExtractToFolder = { destId, strategy ->
+                        viewModel.fileTools.extractArchiveToLibrary(viewer.uri, destId, strategy)
+                    },
+                    onCancelOperation = { viewModel.fileTools.cancelArchiveJob() },
+                    onClose = { viewModel.fileTools.closeViewer() }
+                )
+            }
+            is ActiveFileViewer.Apk -> {
+                ApkInspectorDialog(
+                    entry = viewer.entry,
+                    info = viewer.info,
+                    onOpenExternal = {
+                        val intent = viewModel.fileTools.buildExternalOpenIntent(viewer.entry)
+                        if (intent != null) {
+                            try {
+                                context.startActivity(intent)
+                            } catch (_: Exception) {
+                                viewModel.showToast("Could not open APK externally.")
+                            }
+                        } else {
+                            viewModel.showToast("No compatible app found on this device.")
+                        }
+                        viewModel.fileTools.closeViewer()
+                    },
+                    onDismiss = { viewModel.fileTools.closeViewer() }
+                )
+            }
+            is ActiveFileViewer.ExternalFallback -> {
+                val externalIntent = remember(viewer.entry.id) {
+                    viewModel.fileTools.buildExternalOpenIntent(viewer.entry)
+                }
+                ExternalViewerFallbackDialog(
+                    entry = viewer.entry,
+                    canOpenExternal = externalIntent != null,
+                    onOpenExternal = {
+                        if (externalIntent != null) {
+                            try {
+                                context.startActivity(externalIntent)
+                            } catch (_: Exception) {
+                                viewModel.showToast("No compatible viewer app available.")
+                            }
+                        }
+                        viewModel.fileTools.closeViewer()
+                    },
+                    onDismiss = { viewModel.fileTools.closeViewer() }
+                )
+            }
+            null -> {}
+        }
+
         importSheetTargetFolder?.let { targetFolder ->
             ImportBottomSheet(
                 onDismiss = { importSheetTargetFolder = null },
+                onPickPhotosAndVideos = { onLaunchPhotoPicker(targetFolder) },
                 onPickFiles = { onLaunchFilePicker(targetFolder) },
                 onImportFolderCopy = { onLaunchFolderCopyPicker(targetFolder) },
                 onLinkExternalFolder = onLaunchLinkExternalFolder

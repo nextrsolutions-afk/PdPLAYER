@@ -19,12 +19,15 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.example.data.DocumentHelper
 import com.example.data.LibraryRepository
 import com.example.data.LibraryState
 import com.example.data.PlaybackGestures
 import com.example.data.SubtitleCue
 import com.example.data.SubtitleParser
 import com.example.model.AspectRatioMode
+import com.example.model.FileEntry
+import com.example.model.FileTypeRegistry
 import com.example.model.ImportSummary
 import com.example.model.MediaItem
 import com.example.model.MediaKind
@@ -32,6 +35,7 @@ import com.example.model.ROOT_FOLDER_ID
 import com.example.model.RepeatMode
 import com.example.model.ThemeMode
 import com.example.model.UserPreferences
+import com.example.model.ViewerCapability
 import com.example.player.PlaybackErrorMapper
 import com.example.player.PlaybackService
 import com.google.common.util.concurrent.ListenableFuture
@@ -89,6 +93,9 @@ class LibraryViewModel internal constructor(
 
     private val repository = LibraryRepository(application)
     val libraryState: StateFlow<LibraryState> = repository.state
+
+    val fileTools = FileToolsDelegate(application, repository, viewModelScope) { showToast(it) }
+    val installedAppsRepo get() = repository.installedAppsRepo
 
     private val _playerState = MutableStateFlow(PlayerUiState())
     val playerState: StateFlow<PlayerUiState> = _playerState.asStateFlow()
@@ -246,6 +253,11 @@ class LibraryViewModel internal constructor(
             repository.refreshCacheStats()
         }
         return bitmap
+    }
+
+    suspend fun loadFileThumbnail(entry: FileEntry): Bitmap? {
+        if (!libraryState.value.preferences.thumbnailsEnabled) return null
+        return fileTools.loadThumbnail(entry)
     }
 
     fun showToast(message: String) {
@@ -406,8 +418,105 @@ class LibraryViewModel internal constructor(
         runLibraryAction { repository.moveItems(ids, folderId) }
     }
 
+    fun copyItems(ids: Set<String>, folderId: String) {
+        runLibraryAction {
+            val count = repository.copyItems(ids, folderId)
+            _toastMessage.value = if (count > 0) "Copied $count ${if (count == 1) "file" else "files"}." else "No local files copied."
+        }
+    }
+
+    fun createTextFile(name: String, content: String, folderId: String = ROOT_FOLDER_ID) {
+        runLibraryAction {
+            val entry = repository.createTextFile(name, content, folderId)
+            _toastMessage.value = "Created ${entry.name}"
+        }
+    }
+
     fun deleteItems(ids: Set<String>) {
-        runLibraryAction { repository.deleteItems(ids) }
+        runLibraryAction {
+            repository.deleteItems(ids)
+            fileTools.removeDeletedIdsFromScanResults(ids)
+        }
+    }
+
+    fun restoreFromRecycleBin(recycleIds: Set<String>) {
+        runLibraryAction {
+            val count = repository.restoreFromRecycleBin(recycleIds)
+            if (count > 0) _toastMessage.value = "Restored $count ${if (count == 1) "item" else "items"}."
+        }
+    }
+
+    fun permanentlyDeleteFromRecycleBin(recycleIds: Set<String>) {
+        runLibraryAction {
+            repository.permanentlyDeleteFromRecycleBin(recycleIds)
+            _toastMessage.value = "Permanently deleted selected items."
+        }
+    }
+
+    fun emptyRecycleBin() {
+        runLibraryAction {
+            repository.emptyRecycleBin()
+            _toastMessage.value = "Recycle Bin emptied."
+        }
+    }
+
+    fun savePdfReadingState(entryId: String, page: Int, bookmarks: List<Int>) {
+        viewModelScope.launch { repository.savePdfReadingState(entryId, page, bookmarks) }
+    }
+
+    suspend fun computeEntrySha256(entry: FileEntry): String? = repository.computeEntrySha256(entry)
+
+    fun openFileEntry(entry: FileEntry, queueContext: List<FileEntry> = emptyList()) {
+        val info = FileTypeRegistry.classify(entry.name, entry.mimeType)
+        if (info.viewerCapability == ViewerCapability.IN_APP_MEDIA) {
+            val mediaQueue = (queueContext.ifEmpty { listOf(entry) }).mapNotNull { it.toMediaItemOrNull() }
+            val startIdx = mediaQueue.indexOfFirst { it.id == entry.id }.coerceAtLeast(0)
+            if (mediaQueue.isNotEmpty()) {
+                openPlayer(mediaQueue, startIdx)
+                return
+            }
+        }
+        viewModelScope.launch {
+            if (info.viewerCapability == ViewerCapability.IN_APP_APK_INFO) {
+                val apkFile = withContext(Dispatchers.IO) { repository.resolveLocalFile(entry) }
+                val apkInfo = withContext(Dispatchers.IO) {
+                    apkFile?.let { DocumentHelper.inspectApk(getApplication(), it, entry.name) }
+                }
+                repository.recordOpened(entry.id)
+                fileTools.openViewer(ActiveFileViewer.Apk(entry, apkInfo))
+                return@launch
+            }
+            if (info.viewerCapability == ViewerCapability.EXTERNAL_ONLY) {
+                val shareUri = withContext(Dispatchers.IO) { repository.storage.shareableContentUri(entry) }
+                repository.recordOpened(entry.id)
+                fileTools.openViewer(ActiveFileViewer.ExternalFallback(entry, shareUri))
+                return@launch
+            }
+            val uri = withContext(Dispatchers.IO) { repository.resolveFileUri(entry) }
+            if (uri == null) {
+                _toastMessage.value = if (entry.isLinkedExternal) {
+                    "External folder permission revoked or file moved."
+                } else {
+                    "This file is no longer available in local storage."
+                }
+                return@launch
+            }
+            repository.recordOpened(entry.id)
+            when (info.viewerCapability) {
+                ViewerCapability.IN_APP_PDF -> fileTools.openViewer(ActiveFileViewer.Pdf(entry, uri))
+                ViewerCapability.IN_APP_IMAGE -> fileTools.openViewer(ActiveFileViewer.Image(entry, uri))
+                ViewerCapability.IN_APP_TEXT -> fileTools.openViewer(
+                    ActiveFileViewer.Text(entry, uri, isRtf = info.extension == "rtf")
+                )
+                ViewerCapability.IN_APP_ARCHIVE -> fileTools.openViewer(
+                    ActiveFileViewer.Archive(entry, uri, entry.name)
+                )
+                else -> {
+                    val shareUri = withContext(Dispatchers.IO) { repository.storage.shareableContentUri(entry) }
+                    fileTools.openViewer(ActiveFileViewer.ExternalFallback(entry, shareUri))
+                }
+            }
+        }
     }
 
     fun createPlaylist(name: String, initialIds: List<String> = emptyList()) {

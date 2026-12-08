@@ -55,6 +55,10 @@ class ThumbnailLoader(private val context: Context) {
         cache.remove(key)
     }
 
+    fun clearMemory() {
+        cache.evictAll()
+    }
+
     private fun decodeSampledBitmap(uri: Uri, targetSize: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use { stream ->

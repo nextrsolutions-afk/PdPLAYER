@@ -144,7 +144,12 @@ data class FileEntry(
     val sourceTreeUri: String? = null,
     val contentHash: String? = null,
     val lastPdfPage: Int = 0,
-    val pdfBookmarks: List<Int> = emptyList()
+    val pdfBookmarks: List<Int> = emptyList(),
+    val title: String? = null,
+    val artist: String? = null,
+    val album: String? = null,
+    val videoWidth: Int = 0,
+    val videoHeight: Int = 0
 ) {
     val isLinkedExternal: Boolean
         get() = !externalUri.isNullOrBlank()
@@ -172,20 +177,26 @@ data class FileEntry(
             addedAt = addedAt,
             externalUri = externalUri,
             sourceTreeUri = sourceTreeUri,
-            contentHash = contentHash
+            contentHash = contentHash,
+            title = title,
+            artist = artist,
+            album = album,
+            mimeType = mimeType,
+            videoWidth = videoWidth,
+            videoHeight = videoHeight
         )
     }
 
     companion object {
         fun fromMediaItem(item: MediaItem): FileEntry {
             val cat = if (item.kind == MediaKind.VIDEO) FileCategory.VIDEO else FileCategory.AUDIO
-            val info = FileTypeRegistry.classify(item.name)
+            val info = FileTypeRegistry.classify(item.name, item.mimeType)
             return FileEntry(
                 id = item.id,
                 name = item.name,
                 storedName = item.storedName,
                 category = cat,
-                mimeType = info.mimeType,
+                mimeType = item.mimeType ?: info.mimeType,
                 sizeBytes = item.sizeBytes,
                 durationMs = item.durationMs,
                 folderId = item.folderId,
@@ -197,7 +208,12 @@ data class FileEntry(
                 modifiedAt = item.addedAt,
                 externalUri = item.externalUri,
                 sourceTreeUri = item.sourceTreeUri,
-                contentHash = item.contentHash
+                contentHash = item.contentHash,
+                title = item.title,
+                artist = item.artist,
+                album = item.album,
+                videoWidth = item.videoWidth,
+                videoHeight = item.videoHeight
             )
         }
     }
