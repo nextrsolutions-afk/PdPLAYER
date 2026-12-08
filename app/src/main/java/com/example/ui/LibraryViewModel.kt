@@ -2,7 +2,9 @@ package com.example.ui
 
 import android.app.Application
 import android.content.ComponentName
+import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Bundle
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -17,21 +19,20 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import com.example.data.DocumentHelper
 import com.example.data.LibraryRepository
 import com.example.data.LibraryState
 import com.example.data.PlaybackGestures
 import com.example.data.SubtitleCue
 import com.example.data.SubtitleParser
-import com.example.model.FileCategory
-import com.example.model.FileEntry
-import com.example.model.FileTypeRegistry
+import com.example.model.AspectRatioMode
 import com.example.model.ImportSummary
 import com.example.model.MediaItem
+import com.example.model.MediaKind
 import com.example.model.ROOT_FOLDER_ID
 import com.example.model.RepeatMode
 import com.example.model.ThemeMode
-import com.example.model.ViewerCapability
+import com.example.model.UserPreferences
+import com.example.player.PlaybackErrorMapper
 import com.example.player.PlaybackService
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.Dispatchers
@@ -65,10 +66,12 @@ data class PlayerUiState(
     val speed: Float = 1.0f,
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF,
+    val aspectRatioMode: AspectRatioMode = AspectRatioMode.FIT,
     val audioTracks: List<MediaTrackOption> = emptyList(),
     val subtitleTracks: List<MediaTrackOption> = emptyList(),
     val externalSubtitles: List<SubtitleCue> = emptyList(),
     val externalSubtitleName: String? = null,
+    val subtitleOffsetMs: Long = 0L,
     val activeSubtitleText: String? = null,
     val videoAspectRatio: Float = 16f / 9f,
     val errorMessage: String? = null
@@ -77,9 +80,14 @@ data class PlayerUiState(
         get() = queue.getOrNull(currentIndex)
 }
 
-class LibraryViewModel(application: Application) : AndroidViewModel(application) {
+class LibraryViewModel internal constructor(
+    application: Application,
+    autoConnectMediaController: Boolean
+) : AndroidViewModel(application) {
 
-    val repository = LibraryRepository(application)
+    constructor(application: Application) : this(application, true)
+
+    private val repository = LibraryRepository(application)
     val libraryState: StateFlow<LibraryState> = repository.state
 
     private val _playerState = MutableStateFlow(PlayerUiState())
@@ -91,18 +99,12 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     private val _importing = MutableStateFlow(false)
     val importing: StateFlow<Boolean> = _importing.asStateFlow()
 
-    val fileTools = FileToolsDelegate(
-        application = application,
-        repository = repository,
-        scope = viewModelScope,
-        showToast = { msg -> _toastMessage.value = msg }
-    )
-
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private val _controllerFlow = MutableStateFlow<MediaController?>(null)
     val controllerFlow: StateFlow<MediaController?> = _controllerFlow.asStateFlow()
 
     private var tickerJob: Job? = null
+    private var activeImportJob: Job? = null
     private var lastPersistedPositionTick = 0L
     private var pendingResumeSeekMs: Long? = null
 
@@ -110,7 +112,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _playerState.value = _playerState.value.copy(isPlaying = isPlaying)
             if (!isPlaying) {
-                persistCurrentPosition()
+                persistCurrentPosition(force = true)
             }
         }
 
@@ -142,9 +144,22 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             val controller = _controllerFlow.value ?: return
             val newIndex = controller.currentMediaItemIndex
             val queue = _playerState.value.queue
+            val prefs = libraryState.value.preferences
+
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+                !prefs.autoPlayNext &&
+                _playerState.value.repeatMode == RepeatMode.OFF
+            ) {
+                controller.pause()
+            }
+
             if (newIndex in queue.indices) {
                 val active = queue[newIndex]
-                val resume = PlaybackGestures.resumePositionForMedia(active.resumeMs, active.durationMs)
+                val resume = if (prefs.autoResume) {
+                    PlaybackGestures.resumePositionForMedia(active.resumeMs, active.durationMs)
+                } else {
+                    null
+                }
                 pendingResumeSeekMs = resume
                 _playerState.value = _playerState.value.copy(
                     currentIndex = newIndex,
@@ -152,6 +167,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                     positionMs = resume ?: 0L,
                     externalSubtitles = emptyList(),
                     externalSubtitleName = null,
+                    subtitleOffsetMs = 0L,
                     activeSubtitleText = null,
                     errorMessage = null
                 )
@@ -186,7 +202,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             _playerState.value = _playerState.value.copy(
                 isLoading = false,
                 isPlaying = false,
-                errorMessage = "This file could not be played on this device.\n${error.localizedMessage ?: error.errorCodeName}"
+                errorMessage = PlaybackErrorMapper.messageFor(error)
             )
         }
     }
@@ -194,8 +210,15 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     init {
         viewModelScope.launch {
             repository.initialize()
+            val prefs = repository.state.value.preferences
+            _playerState.value = _playerState.value.copy(speed = prefs.defaultSpeed)
+            if (prefs.autoSyncLinkedFolders && repository.state.value.linkedFolders.isNotEmpty()) {
+                repository.syncLinkedFolders()
+            }
         }
-        connectMediaController()
+        if (autoConnectMediaController) {
+            connectMediaController()
+        }
     }
 
     private fun connectMediaController() {
@@ -209,8 +232,20 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 controller.addListener(playerListener)
                 _controllerFlow.value = controller
             } catch (_: Exception) {
+                // Service binding retry on playback open if needed
             }
         }, ContextCompat.getMainExecutor(context))
+    }
+
+    suspend fun loadThumbnail(item: MediaItem): Bitmap? {
+        if (!libraryState.value.preferences.thumbnailsEnabled) return null
+        repository.thumbnailCache.getCachedBitmap(item.id)?.let { return it }
+        val uri = withContext(Dispatchers.IO) { repository.resolvePlayableUri(item) }
+        val bitmap = repository.thumbnailCache.getOrLoadThumbnail(item, uri)
+        if (bitmap != null) {
+            repository.refreshCacheStats()
+        }
+        return bitmap
     }
 
     fun showToast(message: String) {
@@ -225,23 +260,54 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { repository.setThemeMode(mode) }
     }
 
+    fun updatePreferences(transform: (UserPreferences) -> UserPreferences) {
+        viewModelScope.launch { repository.updatePreferences(transform) }
+    }
+
+    fun clearCache() {
+        viewModelScope.launch {
+            val bytes = repository.clearCache()
+            _toastMessage.value = if (bytes > 0L) {
+                "Cleared cached thumbnails and temporary files."
+            } else {
+                "Cache is already empty."
+            }
+        }
+    }
+
+    fun clearPlaybackHistory() {
+        viewModelScope.launch {
+            repository.clearPlaybackHistory()
+            _toastMessage.value = "Playback history and saved resume positions cleared."
+        }
+    }
+
+    fun cancelImport() {
+        activeImportJob?.cancel()
+        activeImportJob = null
+        _importing.value = false
+    }
+
     fun importFiles(uris: List<Uri>, folderId: String = ROOT_FOLDER_ID) {
         if (uris.isEmpty()) return
-        viewModelScope.launch {
+        activeImportJob?.cancel()
+        activeImportJob = viewModelScope.launch {
             _importing.value = true
             try {
                 val summary = repository.importUris(uris, folderId)
                 notifyImportSummary(summary)
             } catch (e: Exception) {
-                _toastMessage.value = "Could not import files: ${e.message ?: "Unknown error"}"
+                _toastMessage.value = "Could not import media: ${e.message ?: "Unknown error"}"
             } finally {
                 _importing.value = false
+                activeImportJob = null
             }
         }
     }
 
     fun importFolderCopy(treeUri: Uri, folderId: String = ROOT_FOLDER_ID) {
-        viewModelScope.launch {
+        activeImportJob?.cancel()
+        activeImportJob = viewModelScope.launch {
             _importing.value = true
             try {
                 val summary = repository.importDocumentTree(treeUri, folderId)
@@ -250,17 +316,19 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 _toastMessage.value = "Could not import folder: ${e.message ?: "Unknown error"}"
             } finally {
                 _importing.value = false
+                activeImportJob = null
             }
         }
     }
 
     fun linkExternalFolder(treeUri: Uri) {
-        viewModelScope.launch {
+        activeImportJob?.cancel()
+        activeImportJob = viewModelScope.launch {
             _importing.value = true
             try {
                 val summary = repository.linkExternalFolder(treeUri)
                 if (summary.importedCount > 0) {
-                    _toastMessage.value = "Linked ${summary.importedCount} files from external folder."
+                    _toastMessage.value = "Linked ${summary.importedCount} media files from external folder."
                 } else if (summary.issues.isNotEmpty()) {
                     _toastMessage.value = summary.issues.first().message
                 } else {
@@ -270,6 +338,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 _toastMessage.value = "Could not link folder: ${e.message ?: "Unknown error"}"
             } finally {
                 _importing.value = false
+                activeImportJob = null
             }
         }
     }
@@ -290,6 +359,9 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     private fun notifyImportSummary(summary: ImportSummary) {
         val parts = mutableListOf<String>()
+        if (summary.cancelled) {
+            parts.add("Import cancelled")
+        }
         if (summary.importedCount > 0) {
             parts.add("Added ${summary.importedCount} ${if (summary.importedCount == 1) "file" else "files"}")
         }
@@ -300,59 +372,9 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             parts.add("${summary.issues.size} failed")
         }
         _toastMessage.value = if (parts.isEmpty()) {
-            "No files were added."
+            "No supported media files were found."
         } else {
             parts.joinToString(" · ") + "."
-        }
-    }
-
-    fun openFileEntry(entry: FileEntry, queueContext: List<FileEntry> = emptyList()) {
-        val uri = repository.resolveFileUri(entry)
-        if (uri == null) {
-            _toastMessage.value = if (entry.isLinkedExternal) {
-                "Permission to this external file was revoked or it was moved."
-            } else {
-                "This file is no longer available in local storage."
-            }
-            return
-        }
-
-        viewModelScope.launch { repository.recordOpened(entry.id, entry.durationMs) }
-
-        val typeInfo = FileTypeRegistry.classify(entry.name, entry.mimeType)
-        when (typeInfo.viewerCapability) {
-            ViewerCapability.IN_APP_MEDIA -> {
-                val mediaQueue = queueContext.mapNotNull { it.toMediaItemOrNull() }
-                    .ifEmpty { listOfNotNull(entry.toMediaItemOrNull()) }
-                val idx = mediaQueue.indexOfFirst { it.id == entry.id }.coerceAtLeast(0)
-                if (mediaQueue.isNotEmpty()) {
-                    openPlayer(mediaQueue, idx)
-                }
-            }
-            ViewerCapability.IN_APP_PDF -> {
-                fileTools.openViewer(ActiveFileViewer.Pdf(entry, uri))
-            }
-            ViewerCapability.IN_APP_TEXT -> {
-                fileTools.openViewer(ActiveFileViewer.Text(entry, uri, isRtf = typeInfo.extension == "rtf"))
-            }
-            ViewerCapability.IN_APP_IMAGE -> {
-                fileTools.openViewer(ActiveFileViewer.Image(entry, uri))
-            }
-            ViewerCapability.IN_APP_ARCHIVE -> {
-                fileTools.openViewer(ActiveFileViewer.Archive(entry, uri, entry.name))
-            }
-            ViewerCapability.IN_APP_APK_INFO -> {
-                viewModelScope.launch {
-                    val info = withContext(Dispatchers.IO) {
-                        val file = repository.resolveLocalFile(entry)
-                        if (file != null) DocumentHelper.inspectApk(getApplication(), file, entry.name) else null
-                    }
-                    fileTools.openViewer(ActiveFileViewer.Apk(entry, info))
-                }
-            }
-            ViewerCapability.EXTERNAL_ONLY -> {
-                fileTools.openViewer(ActiveFileViewer.ExternalFallback(entry, uri))
-            }
         }
     }
 
@@ -362,13 +384,6 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     fun createFolder(name: String, parentId: String) {
         runLibraryAction { repository.createFolder(name, parentId) }
-    }
-
-    fun createTextFile(name: String, content: String, folderId: String) {
-        runLibraryAction {
-            val created = repository.createTextFile(name, content, folderId)
-            _toastMessage.value = "Created ${created.name}"
-        }
     }
 
     fun renameFolder(id: String, name: String) {
@@ -391,52 +406,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         runLibraryAction { repository.moveItems(ids, folderId) }
     }
 
-    fun copyItems(ids: Set<String>, targetFolderId: String) {
-        runLibraryAction {
-            val count = repository.copyItems(ids, targetFolderId)
-            _toastMessage.value = "Copied $count ${if (count == 1) "file" else "files"}."
-        }
-    }
-
     fun deleteItems(ids: Set<String>) {
-        runLibraryAction {
-            repository.deleteItems(ids)
-            fileTools.removeDeletedIdsFromScanResults(ids)
-        }
-    }
-
-    fun restoreFromRecycleBin(recycleIds: Set<String>) {
-        runLibraryAction {
-            val restored = repository.restoreFromRecycleBin(recycleIds)
-            _toastMessage.value = "Restored $restored ${if (restored == 1) "file" else "files"}."
-        }
-    }
-
-    fun permanentlyDeleteFromRecycleBin(recycleIds: Set<String>) {
-        runLibraryAction {
-            repository.permanentlyDeleteFromRecycleBin(recycleIds)
-            _toastMessage.value = "Permanently deleted."
-        }
-    }
-
-    fun emptyRecycleBin() {
-        runLibraryAction {
-            repository.emptyRecycleBin()
-            _toastMessage.value = "Recycle Bin emptied."
-        }
-    }
-
-    fun exportEntriesToSaf(entryIds: Set<String>, targetTreeUri: Uri) {
-        runLibraryAction {
-            val count = repository.exportEntriesToSafDirectory(entryIds, targetTreeUri)
-            _toastMessage.value = "Exported $count ${if (count == 1) "file" else "files"} to selected folder."
-        }
-    }
-
-    fun updatePdfReadingState(fileId: String, lastPage: Int, bookmarks: List<Int>) {
-        viewModelScope.launch {
-            repository.updatePdfReadingState(fileId, lastPage, bookmarks)
-        }
+        runLibraryAction { repository.deleteItems(ids) }
     }
 
     fun createPlaylist(name: String, initialIds: List<String> = emptyList()) {
@@ -478,6 +449,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
+        val prefs = libraryState.value.preferences
         val resolvedMediaItems = mutableListOf<Media3Item>()
         val validQueue = mutableListOf<MediaItem>()
         var adjustedStartIndex = 0
@@ -487,14 +459,28 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             if (uri != null) {
                 if (idx == safeIndex) adjustedStartIndex = validQueue.size
                 validQueue.add(item)
+                val extras = Bundle().apply {
+                    putString(
+                        PlaybackService.EXTRA_MEDIA_KIND,
+                        if (item.kind == MediaKind.VIDEO) PlaybackService.KIND_VIDEO else PlaybackService.KIND_AUDIO
+                    )
+                }
+                val artworkUri = if (prefs.thumbnailsEnabled) {
+                    repository.thumbnailCache.artworkUriIfCached(item.id)
+                } else {
+                    null
+                }
                 resolvedMediaItems.add(
                     Media3Item.Builder()
                         .setMediaId(item.id)
                         .setUri(uri)
                         .setMediaMetadata(
                             MediaMetadata.Builder()
-                                .setTitle(item.name)
-                                .setAlbumTitle("PD PLAYER")
+                                .setTitle(item.displayTitle)
+                                .setArtist(item.artist ?: if (item.kind == MediaKind.AUDIO) "Unknown Artist" else null)
+                                .setAlbumTitle(item.album ?: "PD PLAYER")
+                                .setArtworkUri(artworkUri)
+                                .setExtras(extras)
                                 .build()
                         )
                         .build()
@@ -519,11 +505,16 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         }
 
         val startItem = validQueue[adjustedStartIndex]
-        val resumeAt = PlaybackGestures.resumePositionForMedia(startItem.resumeMs, startItem.durationMs)
+        val resumeAt = if (prefs.autoResume) {
+            PlaybackGestures.resumePositionForMedia(startItem.resumeMs, startItem.durationMs)
+        } else {
+            null
+        }
         pendingResumeSeekMs = resumeAt
 
+        val appliedSpeed = _playerState.value.speed
         controller.setMediaItems(resolvedMediaItems, adjustedStartIndex, resumeAt ?: 0L)
-        controller.setPlaybackSpeed(_playerState.value.speed)
+        controller.setPlaybackSpeed(appliedSpeed)
         controller.prepare()
         controller.play()
 
@@ -538,6 +529,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             subtitleTracks = emptyList(),
             externalSubtitles = emptyList(),
             externalSubtitleName = null,
+            subtitleOffsetMs = 0L,
             activeSubtitleText = null,
             errorMessage = null
         )
@@ -549,10 +541,11 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun closePlayer(stopPlayback: Boolean = true) {
-        persistCurrentPosition()
+        persistCurrentPosition(force = true)
         tickerJob?.cancel()
         tickerJob = null
-        if (stopPlayback) {
+        val forceStop = stopPlayback || !libraryState.value.preferences.backgroundAudioEnabled
+        if (forceStop) {
             _controllerFlow.value?.pause()
         }
         _playerState.value = _playerState.value.copy(isOpen = false)
@@ -588,7 +581,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     fun stepQueue(delta: Int) {
         val controller = _controllerFlow.value ?: return
-        persistCurrentPosition()
+        persistCurrentPosition(force = true)
         if (delta < 0 && controller.hasPreviousMediaItem()) {
             controller.seekToPreviousMediaItem()
         } else if (delta > 0 && controller.hasNextMediaItem()) {
@@ -599,7 +592,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     fun jumpToQueueIndex(index: Int) {
         val controller = _controllerFlow.value ?: return
         if (index !in _playerState.value.queue.indices) return
-        persistCurrentPosition()
+        persistCurrentPosition(force = true)
         controller.seekToDefaultPosition(index)
         controller.play()
     }
@@ -608,6 +601,10 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         val controller = _controllerFlow.value ?: return
         controller.setPlaybackSpeed(speed)
         _playerState.value = _playerState.value.copy(speed = speed)
+    }
+
+    fun setAspectRatioMode(mode: AspectRatioMode) {
+        _playerState.value = _playerState.value.copy(aspectRatioMode = mode)
     }
 
     fun toggleShuffle() {
@@ -654,6 +651,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         _playerState.value = _playerState.value.copy(
             externalSubtitles = emptyList(),
             externalSubtitleName = null,
+            subtitleOffsetMs = 0L,
             activeSubtitleText = null
         )
     }
@@ -670,8 +668,20 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         _playerState.value = _playerState.value.copy(
             externalSubtitles = emptyList(),
             externalSubtitleName = null,
+            subtitleOffsetMs = 0L,
             activeSubtitleText = null
         )
+    }
+
+    fun adjustSubtitleSync(deltaMs: Long) {
+        val nextOffset = (_playerState.value.subtitleOffsetMs + deltaMs).coerceIn(-30_000L, 30_000L)
+        _playerState.value = _playerState.value.copy(subtitleOffsetMs = nextOffset)
+        updateSubtitleCue(_playerState.value.positionMs)
+    }
+
+    fun resetSubtitleSync() {
+        _playerState.value = _playerState.value.copy(subtitleOffsetMs = 0L)
+        updateSubtitleCue(_playerState.value.positionMs)
     }
 
     fun loadExternalSubtitleUri(uri: Uri) {
@@ -679,8 +689,19 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             try {
                 val context = getApplication<Application>()
                 val text = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                        ?: throw IllegalStateException("Cannot read subtitle file.")
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        val bytes = ByteArray(SubtitleParser.MAX_SUBTITLE_BYTES + 1)
+                        var total = 0
+                        while (total < bytes.size) {
+                            val read = stream.read(bytes, total, bytes.size - total)
+                            if (read <= 0) break
+                            total += read
+                        }
+                        if (total > SubtitleParser.MAX_SUBTITLE_BYTES) {
+                            throw IllegalStateException("Subtitle file is larger than 5 MB.")
+                        }
+                        String(bytes, 0, total, Charsets.UTF_8)
+                    } ?: throw IllegalStateException("Cannot read subtitle file.")
                 }
                 val cues = SubtitleParser.parseSubtitleCues(text)
                 if (cues.isEmpty()) {
@@ -693,10 +714,11 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                         .build()
                 }
                 val currentPos = _playerState.value.positionMs
-                val activeCue = SubtitleParser.subtitleCueAt(cues, currentPos)?.text
+                val activeCue = SubtitleParser.subtitleCueAt(cues, currentPos, 0L)?.text
                 _playerState.value = _playerState.value.copy(
                     externalSubtitles = cues,
                     externalSubtitleName = uri.lastPathSegment?.substringAfterLast('/') ?: "External subtitles",
+                    subtitleOffsetMs = 0L,
                     activeSubtitleText = activeCue
                 )
                 _toastMessage.value = "Subtitles loaded (${cues.size} cues)"
@@ -711,6 +733,14 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         val idx = _playerState.value.currentIndex
         if (queue.isNotEmpty()) {
             openPlayer(queue, idx)
+        }
+    }
+
+    fun skipAfterError() {
+        val queue = _playerState.value.queue
+        val nextIdx = _playerState.value.currentIndex + 1
+        if (nextIdx in queue.indices) {
+            openPlayer(queue, nextIdx)
         }
     }
 
@@ -787,7 +817,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                     val now = System.currentTimeMillis()
                     if (controller.isPlaying && now - lastPersistedPositionTick >= 5000L) {
                         lastPersistedPositionTick = now
-                        persistCurrentPosition()
+                        persistCurrentPosition(force = false)
                     }
                 }
                 delay(250L)
@@ -796,27 +826,29 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun updateSubtitleCue(posMs: Long) {
-        val cues = _playerState.value.externalSubtitles
+        val state = _playerState.value
+        val cues = state.externalSubtitles
         if (cues.isNotEmpty()) {
-            val cue = SubtitleParser.subtitleCueAt(cues, posMs)?.text
-            if (cue != _playerState.value.activeSubtitleText) {
-                _playerState.value = _playerState.value.copy(activeSubtitleText = cue)
+            val cue = SubtitleParser.subtitleCueAt(cues, posMs, state.subtitleOffsetMs)?.text
+            if (cue != state.activeSubtitleText) {
+                _playerState.value = state.copy(activeSubtitleText = cue)
             }
         }
     }
 
-    fun persistCurrentPosition() {
+    fun persistCurrentPosition(force: Boolean = true) {
         val controller = _controllerFlow.value ?: return
         val item = _playerState.value.currentItem ?: return
         val pos = controller.currentPosition.coerceAtLeast(0L)
         viewModelScope.launch {
-            repository.saveResumePosition(item.id, pos)
+            repository.saveResumePosition(item.id, pos, force = force)
         }
     }
 
     override fun onCleared() {
-        persistCurrentPosition()
+        persistCurrentPosition(force = true)
         tickerJob?.cancel()
+        activeImportJob?.cancel()
         _controllerFlow.value?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         super.onCleared()

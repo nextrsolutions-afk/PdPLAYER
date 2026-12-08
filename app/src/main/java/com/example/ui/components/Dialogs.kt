@@ -374,16 +374,51 @@ fun DetailsBottomSheet(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = item.name,
+                text = item.displayTitle,
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface
             )
+            if (item.displayTitle != item.name) {
+                Text(
+                    text = "File · ${item.name}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = "${if (item.kind == MediaKind.VIDEO) "Video" else "Audio"} · ${formatBytes(item.sizeBytes)}",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (!item.artist.isNullOrBlank()) {
+                Text(
+                    text = "Artist · ${item.artist}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (!item.album.isNullOrBlank()) {
+                Text(
+                    text = "Album · ${item.album}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            item.resolutionLabel?.let { res ->
+                Text(
+                    text = "Resolution · $res",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            item.mimeType?.let { mime ->
+                Text(
+                    text = "Format · $mime",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             if (item.durationMs > 0L) {
                 Text(
                     text = "Duration · ${formatDuration(item.durationMs)}",

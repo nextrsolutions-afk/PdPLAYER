@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
@@ -17,14 +18,33 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         val audioAttributes = AudioAttributes.Builder()
-            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .setUsage(C.USAGE_MEDIA)
             .build()
 
         val player = ExoPlayer.Builder(this)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
+
+        player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val mime = mediaItem?.mediaMetadata?.extras?.getString(EXTRA_MEDIA_KIND)
+                val contentType = if (mime == KIND_VIDEO) {
+                    C.AUDIO_CONTENT_TYPE_MOVIE
+                } else {
+                    C.AUDIO_CONTENT_TYPE_MUSIC
+                }
+                player.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setContentType(contentType)
+                        .setUsage(C.USAGE_MEDIA)
+                        .build(),
+                    true
+                )
+            }
+        })
 
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -59,5 +79,11 @@ class PlaybackService : MediaSessionService() {
             mediaSession = null
         }
         super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_MEDIA_KIND = "pd_media_kind"
+        const val KIND_VIDEO = "VIDEO"
+        const val KIND_AUDIO = "AUDIO"
     }
 }

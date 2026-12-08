@@ -47,10 +47,22 @@ data class MediaItem(
     val addedAt: Long = 0L,
     val externalUri: String? = null,
     val sourceTreeUri: String? = null,
-    val contentHash: String? = null
+    val contentHash: String? = null,
+    val title: String? = null,
+    val artist: String? = null,
+    val album: String? = null,
+    val mimeType: String? = null,
+    val videoWidth: Int = 0,
+    val videoHeight: Int = 0
 ) {
     val isLinkedExternal: Boolean
         get() = !externalUri.isNullOrBlank()
+
+    val displayTitle: String
+        get() = title?.takeIf { it.isNotBlank() } ?: name
+
+    val resolutionLabel: String?
+        get() = if (videoWidth > 0 && videoHeight > 0) "${videoWidth}×${videoHeight}" else null
 }
 
 @Serializable
@@ -98,6 +110,19 @@ enum class MediaSort(val label: String) {
     SIZE("Largest first")
 }
 
+enum class FileLayoutMode(val label: String) {
+    LIST("List"),
+    GRID("Grid")
+}
+
+enum class MediaFilter(val label: String) {
+    ALL("All"),
+    FAVORITES("Favorites"),
+    RECENT("Played"),
+    LOCAL("In-app"),
+    EXTERNAL("Linked")
+}
+
 enum class FileView(val label: String) {
     ALL("All files"),
     FOLDERS("Folders"),
@@ -112,6 +137,48 @@ enum class RepeatMode {
     ONE
 }
 
+enum class AspectRatioMode(val label: String) {
+    FIT("Fit"),
+    FILL("Fill"),
+    RATIO_16_9("16:9"),
+    RATIO_4_3("4:3"),
+    STRETCH("Stretch")
+}
+
+enum class SubtitleSize(val label: String, val scale: Float) {
+    SMALL("Small", 0.85f),
+    MEDIUM("Medium", 1.0f),
+    LARGE("Large", 1.25f)
+}
+
+enum class SubtitlePosition(val label: String) {
+    BOTTOM("Bottom"),
+    MIDDLE("Middle"),
+    TOP("Top")
+}
+
+enum class SubtitleStyle(val label: String) {
+    BOX("Dark box"),
+    HIGH_CONTRAST("High contrast"),
+    OUTLINE("Clean text")
+}
+
+data class UserPreferences(
+    val defaultSort: MediaSort = MediaSort.NAME,
+    val defaultLayout: FileLayoutMode = FileLayoutMode.LIST,
+    val defaultSpeed: Float = 1.0f,
+    val autoResume: Boolean = true,
+    val autoPlayNext: Boolean = true,
+    val backgroundAudioEnabled: Boolean = true,
+    val thumbnailsEnabled: Boolean = true,
+    val skipDuplicatesOnImport: Boolean = true,
+    val autoSyncLinkedFolders: Boolean = false,
+    val confirmBeforeDelete: Boolean = true,
+    val subtitleSize: SubtitleSize = SubtitleSize.MEDIUM,
+    val subtitlePosition: SubtitlePosition = SubtitlePosition.BOTTOM,
+    val subtitleStyle: SubtitleStyle = SubtitleStyle.BOX
+)
+
 data class ImportIssue(
     val fileName: String,
     val message: String
@@ -120,7 +187,8 @@ data class ImportIssue(
 data class ImportSummary(
     val importedCount: Int,
     val skippedDuplicates: Int,
-    val issues: List<ImportIssue>
+    val issues: List<ImportIssue>,
+    val cancelled: Boolean = false
 )
 
 fun formatBytes(bytes: Long): String {

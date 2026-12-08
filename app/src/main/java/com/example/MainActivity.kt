@@ -1,6 +1,8 @@
 package com.example
 
+import android.Manifest
 import android.app.PictureInPictureParams
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
@@ -14,6 +16,7 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.MediaKind
 import com.example.model.ROOT_FOLDER_ID
@@ -27,6 +30,7 @@ class MainActivity : ComponentActivity() {
     private var isInPipMode by mutableStateOf(false)
     private var pendingImportFolderId: String = ROOT_FOLDER_ID
     private var pendingFolderCopyMode: Boolean = true
+    private var askedNotificationPermissionThisSession = false
 
     private val photoPickerLauncher = registerForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia()
@@ -64,6 +68,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            viewModel.showToast("Media notification controls are hidden until notifications are allowed.")
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -97,7 +109,12 @@ class MainActivity : ComponentActivity() {
                     onLaunchSubtitlePicker = {
                         openSubtitleLauncher.launch(arrayOf("text/*", "application/x-subrip", "*/*"))
                     },
-                    onEnterPip = { enterVideoPictureInPicture() }
+                    onEnterPip = { enterVideoPictureInPicture() },
+                    onEnsureNotificationPermissionIfNeeded = { kind ->
+                        if (kind == MediaKind.AUDIO) {
+                            requestNotificationPermissionIfNeeded()
+                        }
+                    }
                 )
             }
         }
@@ -113,7 +130,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        viewModel.persistCurrentPosition()
+        viewModel.persistCurrentPosition(force = true)
+        if (!viewModel.libraryState.value.preferences.backgroundAudioEnabled &&
+            viewModel.playerState.value.isPlaying
+        ) {
+            viewModel.togglePlayPause()
+        }
     }
 
     override fun onPictureInPictureModeChanged(
@@ -122,6 +144,19 @@ class MainActivity : ComponentActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPipMode = isInPictureInPictureMode
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (askedNotificationPermissionThisSession) return
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            askedNotificationPermissionThisSession = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     private fun enterVideoPictureInPicture() {

@@ -3,12 +3,14 @@ package com.example.ui.screens
 import android.app.Activity
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
 import android.media.AudioManager
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,16 +32,22 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
@@ -64,6 +73,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
@@ -76,12 +86,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -93,20 +106,30 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.media3.session.MediaController
 import androidx.media3.ui.compose.ContentFrame
 import com.example.R
 import com.example.data.PlaybackGestures
+import com.example.model.AspectRatioMode
+import com.example.model.MediaItem
 import com.example.model.MediaKind
 import com.example.model.RepeatMode
+import com.example.model.SubtitlePosition
+import com.example.model.SubtitleStyle
+import com.example.model.UserPreferences
 import com.example.model.formatDuration
 import com.example.ui.MediaTrackOption
 import com.example.ui.PlayerUiState
+import com.example.ui.components.SubtitleSettingsBottomSheet
+import com.example.ui.components.rememberTouchExplorationEnabled
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.PdColors
 import kotlinx.coroutines.delay
@@ -115,26 +138,40 @@ import kotlin.math.roundToInt
 
 private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 
+private sealed class GestureOverlayState {
+    data class Seek(val deltaMs: Long, val targetMs: Long) : GestureOverlayState()
+    data class Brightness(val level: Float) : GestureOverlayState()
+    data class Volume(val level: Float) : GestureOverlayState()
+    data class Action(val label: String) : GestureOverlayState()
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlayerScreen(
     state: PlayerUiState,
+    preferences: UserPreferences,
     controller: MediaController?,
     isInPipMode: Boolean,
+    thumbnailLoader: (suspend (MediaItem) -> Bitmap?)? = null,
     onClose: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onStepQueue: (Int) -> Unit,
     onJumpToQueueIndex: (Int) -> Unit,
     onSetSpeed: (Float) -> Unit,
+    onSetAspectRatio: (AspectRatioMode) -> Unit,
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onSelectAudioTrack: (MediaTrackOption) -> Unit,
     onSelectEmbeddedSubtitle: (MediaTrackOption) -> Unit,
     onPickExternalSubtitle: () -> Unit,
     onDisableSubtitles: () -> Unit,
+    onAdjustSubtitleSync: (Long) -> Unit,
+    onResetSubtitleSync: () -> Unit,
+    onUpdatePreferences: ((UserPreferences) -> UserPreferences) -> Unit,
     onEnterPip: () -> Unit,
     onRetry: () -> Unit,
+    onSkipAfterError: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val item = state.currentItem ?: return
@@ -143,19 +180,20 @@ fun PlayerScreen(
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     }
+    val touchExploration = rememberTouchExplorationEnabled()
 
     var controlsVisible by remember { mutableStateOf(true) }
     var locked by remember { mutableStateOf(false) }
     var isLandscapeFullscreen by remember { mutableStateOf(false) }
-    var isCropped by remember { mutableStateOf(false) }
     var scrubMs by remember { mutableStateOf<Long?>(null) }
 
     var speedMenuOpen by remember { mutableStateOf(false) }
+    var aspectMenuOpen by remember { mutableStateOf(false) }
     var audioTrackMenuOpen by remember { mutableStateOf(false) }
-    var subtitleMenuOpen by remember { mutableStateOf(false) }
+    var subtitleSheetOpen by remember { mutableStateOf(false) }
     var queueSheetOpen by remember { mutableStateOf(false) }
 
-    var gestureMessage by remember { mutableStateOf<String?>(null) }
+    var gestureOverlay by remember { mutableStateOf<GestureOverlayState?>(null) }
     var dragSeekTargetMs by remember { mutableStateOf<Long?>(null) }
     var dragSeekStartMs by remember { mutableStateOf(0L) }
     var surfaceSize by remember { mutableStateOf(IntSize.Zero) }
@@ -171,10 +209,47 @@ fun PlayerScreen(
         mutableFloatStateOf(curVol.toFloat() / maxVol.toFloat())
     }
 
-    LaunchedEffect(gestureMessage) {
-        if (gestureMessage != null) {
-            delay(850L)
-            gestureMessage = null
+    val isAudio = item.kind == MediaKind.AUDIO
+    val artworkBitmap by produceState<Bitmap?>(initialValue = null, item.id, isAudio, thumbnailLoader) {
+        value = if (isAudio && thumbnailLoader != null) thumbnailLoader(item) else null
+    }
+
+    // Auto-hide gesture indicator
+    LaunchedEffect(gestureOverlay) {
+        if (gestureOverlay != null && dragSeekTargetMs == null) {
+            delay(900L)
+            gestureOverlay = null
+        }
+    }
+
+    // Auto-hide playback controls during active video playback (unless TalkBack or menu is active)
+    LaunchedEffect(
+        controlsVisible,
+        state.isPlaying,
+        locked,
+        scrubMs,
+        speedMenuOpen,
+        aspectMenuOpen,
+        audioTrackMenuOpen,
+        subtitleSheetOpen,
+        queueSheetOpen,
+        isAudio,
+        touchExploration
+    ) {
+        if (controlsVisible &&
+            !isAudio &&
+            state.isPlaying &&
+            !locked &&
+            scrubMs == null &&
+            !speedMenuOpen &&
+            !aspectMenuOpen &&
+            !audioTrackMenuOpen &&
+            !subtitleSheetOpen &&
+            !queueSheetOpen &&
+            !touchExploration
+        ) {
+            delay(3500L)
+            controlsVisible = false
         }
     }
 
@@ -191,7 +266,6 @@ fun PlayerScreen(
         onClose()
     }
 
-    val isAudio = item.kind == MediaKind.AUDIO
     val displayedPosMs = scrubMs ?: state.positionMs
     val maxMs = state.durationMs.coerceAtLeast(1L)
     val pipSupported = !isAudio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
@@ -216,13 +290,13 @@ fun PlayerScreen(
                     Key.DirectionLeft -> {
                         val target = PlaybackGestures.seekTargetForTap(state.positionMs, state.durationMs, -10)
                         onSeekTo(target)
-                        gestureMessage = "−10 seconds"
+                        gestureOverlay = GestureOverlayState.Action("−10 seconds")
                         true
                     }
                     Key.DirectionRight -> {
                         val target = PlaybackGestures.seekTargetForTap(state.positionMs, state.durationMs, 10)
                         onSeekTo(target)
-                        gestureMessage = "+10 seconds"
+                        gestureOverlay = GestureOverlayState.Action("+10 seconds")
                         true
                     }
                     Key.L -> {
@@ -245,17 +319,17 @@ fun PlayerScreen(
                             offset.x < width * 0.34f -> {
                                 val target = PlaybackGestures.seekTargetForTap(state.positionMs, state.durationMs, -10)
                                 onSeekTo(target)
-                                gestureMessage = "−10 seconds"
+                                gestureOverlay = GestureOverlayState.Action("−10 seconds")
                             }
                             offset.x > width * 0.66f -> {
                                 val target = PlaybackGestures.seekTargetForTap(state.positionMs, state.durationMs, 10)
                                 onSeekTo(target)
-                                gestureMessage = "+10 seconds"
+                                gestureOverlay = GestureOverlayState.Action("+10 seconds")
                             }
                             else -> {
                                 val wasPlaying = state.isPlaying
                                 onTogglePlayPause()
-                                gestureMessage = if (wasPlaying) "Paused" else "Playing"
+                                gestureOverlay = GestureOverlayState.Action(if (wasPlaying) "Paused" else "Playing")
                             }
                         }
                     }
@@ -292,11 +366,16 @@ fun PlayerScreen(
                             }
                         }
                         if (dragMode == 1) {
-                            dragSeekTargetMs = PlaybackGestures.seekTargetForDrag(
+                            val target = PlaybackGestures.seekTargetForDrag(
                                 positionMs = startPos,
                                 durationMs = state.durationMs,
                                 dragDeltaX = totalDx,
                                 screenWidth = surfaceSize.width.toFloat()
+                            )
+                            dragSeekTargetMs = target
+                            gestureOverlay = GestureOverlayState.Seek(
+                                deltaMs = target - dragSeekStartMs,
+                                targetMs = target
                             )
                         } else if (dragMode == 2) {
                             val level = PlaybackGestures.levelForVerticalDrag(
@@ -310,13 +389,13 @@ fun PlayerScreen(
                                 activity?.window?.attributes = activity?.window?.attributes?.apply {
                                     screenBrightness = clamped
                                 }
-                                gestureMessage = "Brightness ${(clamped * 100f).roundToInt()}%"
+                                gestureOverlay = GestureOverlayState.Brightness(clamped)
                             } else {
                                 volumeLevel = level
                                 val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
                                 val targetVol = (level * maxVol).roundToInt().coerceIn(0, maxVol)
                                 audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
-                                gestureMessage = "Volume ${(level * 100f).roundToInt()}%"
+                                gestureOverlay = GestureOverlayState.Volume(level)
                             }
                         }
                     },
@@ -325,9 +404,11 @@ fun PlayerScreen(
                             onSeekTo(dragSeekTargetMs!!)
                         }
                         dragSeekTargetMs = null
+                        if (dragMode == 1) gestureOverlay = null
                     },
                     onDragCancel = {
                         dragSeekTargetMs = null
+                        gestureOverlay = null
                     }
                 )
             }
@@ -345,35 +426,73 @@ fun PlayerScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(116.dp)
-                            .clip(RoundedCornerShape(30.dp))
+                            .size(164.dp)
+                            .clip(RoundedCornerShape(32.dp))
                             .background(PdColors.MintDark.copy(alpha = 0.14f)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.GraphicEq,
-                            contentDescription = "Audio playback",
-                            tint = PdColors.MintDark,
-                            modifier = Modifier.size(56.dp)
-                        )
+                        if (artworkBitmap != null) {
+                            Image(
+                                bitmap = artworkBitmap!!.asImageBitmap(),
+                                contentDescription = "Album artwork for ${item.displayTitle}",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.GraphicEq,
+                                contentDescription = "Audio playback",
+                                tint = PdColors.MintDark,
+                                modifier = Modifier.size(64.dp)
+                            )
+                        }
                     }
-                    if (!controlsVisible) {
+                    if (!controlsVisible || item.artist != null) {
                         Text(
-                            text = item.name,
+                            text = item.displayTitle,
                             style = MaterialTheme.typography.titleMedium,
                             color = Color.White,
                             textAlign = TextAlign.Center,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val subInfo = listOfNotNull(item.artist, item.album).joinToString(" · ")
+                        if (subInfo.isNotEmpty()) {
+                            Text(
+                                text = subInfo,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White.copy(alpha = 0.68f),
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
         } else if (controller != null) {
+            val frameModifier = when (state.aspectRatioMode) {
+                AspectRatioMode.RATIO_16_9 -> Modifier
+                    .align(Alignment.Center)
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                AspectRatioMode.RATIO_4_3 -> Modifier
+                    .align(Alignment.Center)
+                    .fillMaxWidth()
+                    .aspectRatio(4f / 3f)
+                else -> Modifier.fillMaxSize()
+            }
+            val frameScale = when (state.aspectRatioMode) {
+                AspectRatioMode.FIT -> ContentScale.Fit
+                AspectRatioMode.FILL -> ContentScale.Crop
+                AspectRatioMode.RATIO_16_9,
+                AspectRatioMode.RATIO_4_3,
+                AspectRatioMode.STRETCH -> ContentScale.FillBounds
+            }
             ContentFrame(
                 player = controller,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = if (isCropped) ContentScale.Crop else ContentScale.Fit
+                modifier = frameModifier,
+                contentScale = frameScale
             )
         } else {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -399,16 +518,17 @@ fun PlayerScreen(
             }
         }
 
-        // Error overlay
+        // Error overlay with recovery actions
         if (state.errorMessage != null && !isInPipMode) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.88f))
+                    .background(Color.Black.copy(alpha = 0.90f))
                     .padding(32.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Column(
+                    modifier = Modifier.widthIn(max = 420.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
@@ -426,10 +546,10 @@ fun PlayerScreen(
                     Text(
                         text = state.errorMessage,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.72f),
+                        color = Color.White.copy(alpha = 0.78f),
                         textAlign = TextAlign.Center
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
                             onClick = onRetry,
                             colors = ButtonDefaults.buttonColors(
@@ -439,6 +559,18 @@ fun PlayerScreen(
                             shape = RoundedCornerShape(999.dp)
                         ) {
                             Text(stringResource(R.string.try_again))
+                        }
+                        if (state.currentIndex < state.queue.lastIndex) {
+                            Button(
+                                onClick = onSkipAfterError,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = PdColors.DarkSurfaceHigh,
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Text("Next item")
+                            }
                         }
                         TextButton(onClick = onClose) {
                             Text(stringResource(R.string.close), color = Color.White.copy(alpha = 0.85f))
@@ -451,59 +583,151 @@ fun PlayerScreen(
         // Unified subtitle overlay (external SRT/VTT or embedded Media3 CueGroup)
         val activeSub = state.activeSubtitleText
         if (activeSub != null && state.errorMessage == null && !isInPipMode) {
+            val subAlignment = when (preferences.subtitlePosition) {
+                SubtitlePosition.TOP -> Alignment.TopCenter
+                SubtitlePosition.MIDDLE -> Alignment.Center
+                SubtitlePosition.BOTTOM -> Alignment.BottomCenter
+            }
+            val topPad = if (preferences.subtitlePosition == SubtitlePosition.TOP && controlsVisible && !locked) 76.dp else 28.dp
+            val bottomPad = if (preferences.subtitlePosition == SubtitlePosition.BOTTOM && controlsVisible && !locked) 148.dp else 32.dp
+            val bgColor = when (preferences.subtitleStyle) {
+                SubtitleStyle.BOX -> Color.Black.copy(alpha = 0.74f)
+                SubtitleStyle.HIGH_CONTRAST -> Color.Black.copy(alpha = 0.94f)
+                SubtitleStyle.OUTLINE -> Color.Transparent
+            }
+            val textColor = when (preferences.subtitleStyle) {
+                SubtitleStyle.HIGH_CONTRAST -> Color(0xFFFDE047)
+                else -> Color.White
+            }
+            val baseFontSize = 17f * preferences.subtitleSize.scale
+
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(
-                        start = 20.dp,
-                        end = 20.dp,
-                        bottom = if (controlsVisible && !locked) 144.dp else 32.dp
-                    )
+                    .align(subAlignment)
+                    .padding(start = 20.dp, end = 20.dp, top = topPad, bottom = bottomPad)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Color.Black.copy(alpha = 0.75f))
+                    .background(bgColor)
                     .padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
                 Text(
                     text = activeSub,
-                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = Color.White,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = baseFontSize.sp,
+                        lineHeight = (baseFontSize * 1.35f).sp,
+                        fontWeight = FontWeight.SemiBold,
+                        shadow = if (preferences.subtitleStyle == SubtitleStyle.OUTLINE) {
+                            Shadow(color = Color.Black, blurRadius = 6f)
+                        } else {
+                            null
+                        }
+                    ),
+                    color = textColor,
                     textAlign = TextAlign.Center
                 )
             }
         }
 
-        // Horizontal seek drag pill
-        if (dragSeekTargetMs != null && !isInPipMode) {
-            val delta = dragSeekTargetMs!! - dragSeekStartMs
+        // Gesture feedback overlay pill
+        if (gestureOverlay != null && !isInPipMode) {
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color.Black.copy(alpha = 0.78f))
-                    .padding(horizontal = 24.dp, vertical = 12.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color.Black.copy(alpha = 0.82f))
+                    .padding(horizontal = 22.dp, vertical = 14.dp)
             ) {
-                Text(
-                    text = "${if (delta < 0L) "−" else "+"}${formatDuration(abs(delta))}",
-                    style = MaterialTheme.typography.titleLarge.copy(fontFamily = JetBrainsMonoFamily),
-                    color = Color.White
-                )
-            }
-        }
-
-        // Gesture toast pill
-        if (gestureMessage != null && dragSeekTargetMs == null && !isInPipMode) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color.Black.copy(alpha = 0.78f))
-                    .padding(horizontal = 20.dp, vertical = 12.dp)
-            ) {
-                Text(
-                    text = gestureMessage!!,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = Color.White
-                )
+                when (val g = gestureOverlay) {
+                    is GestureOverlayState.Seek -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (g.deltaMs < 0L) Icons.Filled.FastRewind else Icons.Filled.FastForward,
+                                contentDescription = null,
+                                tint = PdColors.MintDark
+                            )
+                            Column {
+                                Text(
+                                    text = "${if (g.deltaMs < 0L) "−" else "+"}${formatDuration(abs(g.deltaMs))}",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFamily),
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = formatDuration(g.targetMs),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                    color = Color.White.copy(alpha = 0.7f)
+                                )
+                            }
+                        }
+                    }
+                    is GestureOverlayState.Brightness -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.BrightnessHigh,
+                                contentDescription = null,
+                                tint = PdColors.MintDark
+                            )
+                            Column(modifier = Modifier.width(120.dp)) {
+                                Text(
+                                    text = "Brightness ${(g.level * 100f).roundToInt()}%",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                LinearProgressIndicator(
+                                    progress = { g.level.coerceIn(0f, 1f) },
+                                    color = PdColors.MintDark,
+                                    trackColor = Color.White.copy(alpha = 0.25f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                )
+                            }
+                        }
+                    }
+                    is GestureOverlayState.Volume -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                                contentDescription = null,
+                                tint = PdColors.MintDark
+                            )
+                            Column(modifier = Modifier.width(120.dp)) {
+                                Text(
+                                    text = "Volume ${(g.level * 100f).roundToInt()}%",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                LinearProgressIndicator(
+                                    progress = { g.level.coerceIn(0f, 1f) },
+                                    color = PdColors.MintDark,
+                                    trackColor = Color.White.copy(alpha = 0.25f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                )
+                            }
+                        }
+                    }
+                    is GestureOverlayState.Action -> {
+                        Text(
+                            text = g.label,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White
+                        )
+                    }
+                    null -> {}
+                }
             }
         }
 
@@ -540,9 +764,10 @@ fun PlayerScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.42f))
+                    .background(Color.Black.copy(alpha = 0.44f))
                     .windowInsetsPadding(WindowInsets.safeDrawing),
-                verticalArrangement = Arrangement.SpaceBetween
+                verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 // Top Bar
                 Row(
@@ -563,7 +788,7 @@ fun PlayerScreen(
                     }
 
                     Text(
-                        text = item.name,
+                        text = item.displayTitle,
                         style = MaterialTheme.typography.titleMedium,
                         color = Color.White,
                         maxLines = 1,
@@ -571,7 +796,6 @@ fun PlayerScreen(
                         modifier = Modifier.weight(1f)
                     )
 
-                    // Audio Track selector (Priority A)
                     if (state.audioTracks.isNotEmpty()) {
                         Box {
                             IconButton(
@@ -618,65 +842,23 @@ fun PlayerScreen(
                         }
                     }
 
-                    // Subtitles menu (Embedded + External SRT/VTT)
                     if (!isAudio) {
-                        Box {
-                            IconButton(
-                                onClick = { subtitleMenuOpen = true },
-                                modifier = Modifier.testTag("player_subtitles_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.ClosedCaption,
-                                    contentDescription = "Subtitles",
-                                    tint = Color.White
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = subtitleMenuOpen,
-                                onDismissRequest = { subtitleMenuOpen = false },
-                                containerColor = PdColors.DarkSurfaceOverlay
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Load SRT or VTT file", color = Color.White) },
-                                    onClick = {
-                                        subtitleMenuOpen = false
-                                        onPickExternalSubtitle()
-                                    }
-                                )
-                                state.subtitleTracks.forEach { track ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = track.label,
-                                                color = if (track.isSelected && state.externalSubtitles.isEmpty()) {
-                                                    PdColors.MintDark
-                                                } else {
-                                                    Color.White
-                                                },
-                                                fontWeight = if (track.isSelected) FontWeight.Bold else FontWeight.Normal
-                                            )
-                                        },
-                                        enabled = track.isSupported,
-                                        onClick = {
-                                            subtitleMenuOpen = false
-                                            onSelectEmbeddedSubtitle(track)
-                                        }
-                                    )
+                        IconButton(
+                            onClick = { subtitleSheetOpen = true },
+                            modifier = Modifier.testTag("player_subtitles_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ClosedCaption,
+                                contentDescription = "Subtitles and caption settings",
+                                tint = if (state.externalSubtitles.isNotEmpty() || state.subtitleTracks.any { it.isSelected }) {
+                                    PdColors.MintDark
+                                } else {
+                                    Color.White
                                 }
-                                if (state.externalSubtitles.isNotEmpty() || state.subtitleTracks.any { it.isSelected }) {
-                                    DropdownMenuItem(
-                                        text = { Text("Turn subtitles off", color = Color.White.copy(alpha = 0.8f)) },
-                                        onClick = {
-                                            subtitleMenuOpen = false
-                                            onDisableSubtitles()
-                                        }
-                                    )
-                                }
-                            }
+                            )
                         }
                     }
 
-                    // Queue drawer button (Priority D)
                     if (state.queue.size > 1) {
                         IconButton(
                             onClick = { queueSheetOpen = true },
@@ -690,7 +872,6 @@ fun PlayerScreen(
                         }
                     }
 
-                    // PiP button (Priority B)
                     if (pipSupported) {
                         IconButton(
                             onClick = onEnterPip,
@@ -709,7 +890,9 @@ fun PlayerScreen(
                             locked = true
                             controlsVisible = false
                         },
-                        modifier = Modifier.testTag("player_lock_button")
+                        modifier = Modifier
+                            .semantics { stateDescription = if (locked) "Locked" else "Unlocked" }
+                            .testTag("player_lock_button")
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Lock,
@@ -739,38 +922,42 @@ fun PlayerScreen(
                     }
                 }
 
-                // Center Transport Controls
+                // Center Transport Controls (supports queue prev/next for BOTH video & audio)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(32.dp, Alignment.CenterHorizontally),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (isAudio) {
+                    if (state.queue.size > 1) {
                         IconButton(
                             onClick = { onStepQueue(-1) },
                             enabled = state.currentIndex > 0,
-                            modifier = Modifier.size(52.dp)
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("player_prev_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.SkipPrevious,
-                                contentDescription = "Previous track",
+                                contentDescription = "Previous",
                                 tint = Color.White.copy(alpha = if (state.currentIndex > 0) 1f else 0.35f),
-                                modifier = Modifier.size(34.dp)
+                                modifier = Modifier.size(30.dp)
                             )
                         }
-                    } else {
+                    }
+
+                    if (!isAudio) {
                         IconButton(
                             onClick = {
                                 val target = PlaybackGestures.seekTargetForTap(state.positionMs, state.durationMs, -10)
                                 onSeekTo(target)
                             },
-                            modifier = Modifier.size(52.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Replay10,
                                 contentDescription = "Rewind 10 seconds",
                                 tint = Color.White,
-                                modifier = Modifier.size(34.dp)
+                                modifier = Modifier.size(32.dp)
                             )
                         }
                     }
@@ -792,32 +979,36 @@ fun PlayerScreen(
                         )
                     }
 
-                    if (isAudio) {
-                        IconButton(
-                            onClick = { onStepQueue(1) },
-                            enabled = state.currentIndex < state.queue.lastIndex,
-                            modifier = Modifier.size(52.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.SkipNext,
-                                contentDescription = "Next track",
-                                tint = Color.White.copy(alpha = if (state.currentIndex < state.queue.lastIndex) 1f else 0.35f),
-                                modifier = Modifier.size(34.dp)
-                            )
-                        }
-                    } else {
+                    if (!isAudio) {
                         IconButton(
                             onClick = {
                                 val target = PlaybackGestures.seekTargetForTap(state.positionMs, state.durationMs, 10)
                                 onSeekTo(target)
                             },
-                            modifier = Modifier.size(52.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Forward10,
                                 contentDescription = "Forward 10 seconds",
                                 tint = Color.White,
-                                modifier = Modifier.size(34.dp)
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
+                    }
+
+                    if (state.queue.size > 1) {
+                        IconButton(
+                            onClick = { onStepQueue(1) },
+                            enabled = state.currentIndex < state.queue.lastIndex,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("player_next_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.SkipNext,
+                                contentDescription = "Next",
+                                tint = Color.White.copy(alpha = if (state.currentIndex < state.queue.lastIndex) 1f else 0.35f),
+                                modifier = Modifier.size(30.dp)
                             )
                         }
                     }
@@ -826,6 +1017,7 @@ fun PlayerScreen(
                 // Bottom Scrubber & Controls
                 Column(
                     modifier = Modifier
+                        .widthIn(max = 760.dp)
                         .fillMaxWidth()
                         .navigationBarsPadding()
                         .padding(horizontal = 20.dp, vertical = 14.dp)
@@ -861,11 +1053,13 @@ fun PlayerScreen(
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             IconButton(
                                 onClick = onToggleShuffle,
-                                modifier = Modifier.testTag("player_shuffle_button")
+                                modifier = Modifier
+                                    .semantics { stateDescription = if (state.shuffleEnabled) "On" else "Off" }
+                                    .testTag("player_shuffle_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Shuffle,
@@ -912,7 +1106,9 @@ fun PlayerScreen(
 
                             IconButton(
                                 onClick = onCycleRepeat,
-                                modifier = Modifier.testTag("player_repeat_button")
+                                modifier = Modifier
+                                    .semantics { stateDescription = state.repeatMode.name }
+                                    .testTag("player_repeat_button")
                             ) {
                                 Icon(
                                     imageVector = if (state.repeatMode == RepeatMode.ONE) {
@@ -931,12 +1127,45 @@ fun PlayerScreen(
                             }
 
                             if (!isAudio) {
-                                TextButton(onClick = { isCropped = !isCropped }) {
-                                    Text(
-                                        text = if (isCropped) "Fill" else "Fit",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = Color.White.copy(alpha = 0.85f)
-                                    )
+                                Box {
+                                    TextButton(
+                                        onClick = { aspectMenuOpen = true },
+                                        modifier = Modifier.testTag("player_aspect_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.AspectRatio,
+                                            contentDescription = "Aspect ratio",
+                                            tint = Color.White.copy(alpha = 0.85f),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = state.aspectRatioMode.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color.White.copy(alpha = 0.85f)
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = aspectMenuOpen,
+                                        onDismissRequest = { aspectMenuOpen = false },
+                                        containerColor = PdColors.DarkSurfaceOverlay
+                                    ) {
+                                        AspectRatioMode.entries.forEach { mode ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = mode.label,
+                                                        color = if (state.aspectRatioMode == mode) PdColors.MintDark else Color.White,
+                                                        fontWeight = if (state.aspectRatioMode == mode) FontWeight.Bold else FontWeight.Normal
+                                                    )
+                                                },
+                                                onClick = {
+                                                    aspectMenuOpen = false
+                                                    onSetAspectRatio(mode)
+                                                }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -950,6 +1179,20 @@ fun PlayerScreen(
                 }
             }
         }
+    }
+
+    if (subtitleSheetOpen) {
+        SubtitleSettingsBottomSheet(
+            playerState = state,
+            preferences = preferences,
+            onDismiss = { subtitleSheetOpen = false },
+            onPickExternalSubtitle = onPickExternalSubtitle,
+            onSelectEmbeddedSubtitle = onSelectEmbeddedSubtitle,
+            onDisableSubtitles = onDisableSubtitles,
+            onAdjustSync = onAdjustSubtitleSync,
+            onResetSync = onResetSubtitleSync,
+            onUpdatePreferences = onUpdatePreferences
+        )
     }
 
     // Playback queue bottom sheet
@@ -999,7 +1242,7 @@ fun PlayerScreen(
                                 modifier = Modifier.width(28.dp)
                             )
                             Text(
-                                text = qItem.name,
+                                text = qItem.displayTitle,
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
                                 ),

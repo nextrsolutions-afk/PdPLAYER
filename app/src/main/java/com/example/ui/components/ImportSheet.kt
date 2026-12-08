@@ -155,9 +155,9 @@ private fun ImportOptionRow(
 }
 
 @Composable
-fun ImportingProgressDialog() {
+fun ImportingProgressDialog(onCancel: () -> Unit) {
     AlertDialog(
-        onDismissRequest = {},
+        onDismissRequest = onCancel,
         containerColor = MaterialTheme.colorScheme.surface,
         text = {
             Row(
@@ -177,6 +177,14 @@ fun ImportingProgressDialog() {
                 )
             }
         },
-        confirmButton = {}
+        confirmButton = {},
+        dismissButton = {
+            androidx.compose.material3.TextButton(
+                onClick = onCancel,
+                modifier = Modifier.testTag("cancel_import_button")
+            ) {
+                Text("Cancel")
+            }
+        }
     )
 }

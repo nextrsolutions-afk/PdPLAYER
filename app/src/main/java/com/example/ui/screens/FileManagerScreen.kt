@@ -1,8 +1,11 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
-import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +26,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -34,33 +42,28 @@ import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileMove
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,23 +79,21 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.LibraryState
-import com.example.model.FileCategory
-import com.example.model.FileEntry
-import com.example.model.FileSectionMode
+import com.example.model.FileLayoutMode
+import com.example.model.FileView
 import com.example.model.LibraryFolder
+import com.example.model.MediaFilter
 import com.example.model.MediaItem
+import com.example.model.MediaSort
 import com.example.model.ROOT_FOLDER_ID
 import com.example.model.SavedPlaylist
-import com.example.model.SortDirection
-import com.example.model.SortField
-import com.example.model.ViewLayoutMode
 import com.example.ui.components.AddToPlaylistDialog
 import com.example.ui.components.ConfirmDialog
-import com.example.ui.components.CreateTextFileDialog
-import com.example.ui.components.FileEntryDetailsSheet
-import com.example.ui.components.FileEntryGridTile
-import com.example.ui.components.FileEntryListTile
-import com.example.ui.components.FileTileAction
+import com.example.ui.components.DetailsBottomSheet
+import com.example.ui.components.MediaFilterChipRow
+import com.example.ui.components.MediaGridCard
+import com.example.ui.components.MediaTile
+import com.example.ui.components.MediaTileAction
 import com.example.ui.components.MoveToFolderDialog
 import com.example.ui.components.TextPromptDialog
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -100,75 +101,42 @@ import com.example.ui.theme.JetBrainsMonoFamily
 private sealed class FileTextDialog {
     data object NewFolder : FileTextDialog()
     data class RenameFolder(val folder: LibraryFolder) : FileTextDialog()
-    data class RenameItem(val entry: FileEntry, val initialBase: String) : FileTextDialog()
+    data class RenameItem(val item: MediaItem, val initialBase: String) : FileTextDialog()
     data class NewPlaylist(val seedItemId: String?) : FileTextDialog()
-    data class CompressZip(val entryIds: Set<String>) : FileTextDialog()
 }
 
 private sealed class FileConfirmDialog {
     data class DeleteFolder(val folder: LibraryFolder) : FileConfirmDialog()
-    data class DeleteEntry(val entry: FileEntry) : FileConfirmDialog()
+    data class DeleteItem(val item: MediaItem) : FileConfirmDialog()
     data class DeleteSelected(val ids: Set<String>) : FileConfirmDialog()
     data class DeletePlaylist(val playlist: SavedPlaylist) : FileConfirmDialog()
-}
-
-enum class FileSubScreen {
-    MAIN,
-    STORAGE_DASHBOARD,
-    LARGE_FILES,
-    DUPLICATES,
-    OLD_MEDIA,
-    RECYCLE_BIN,
-    INSTALLED_APPS,
-    SAF_BROWSER
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FileManagerScreen(
     state: LibraryState,
-    subScreen: FileSubScreen,
-    onChangeSubScreen: (FileSubScreen) -> Unit,
-    requestedCategoryFilter: FileCategory? = null,
-    onClearRequestedCategory: () -> Unit = {},
-    storageOverview: com.example.model.StorageOverview?,
-    loadThumbnail: suspend (FileEntry) -> Bitmap?,
-    onRefreshStorage: () -> Unit,
     onImportClick: (String) -> Unit,
-    onLinkExternalFolder: () -> Unit,
-    onOpenSafFolder: (Uri, String) -> Unit,
-    onOpenFile: (FileEntry, List<FileEntry>) -> Unit,
-    onOpenMediaQueue: (List<MediaItem>, Int) -> Unit,
-    onShareFiles: (List<FileEntry>) -> Unit,
+    onOpenMedia: (List<MediaItem>, Int) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onCreateFolder: (String, String) -> Unit,
-    onCreateTextFile: (String, String, String) -> Unit,
     onRenameFolder: (String, String) -> Unit,
     onDeleteFolder: (String) -> Unit,
     onRenameItem: (String, String) -> Unit,
     onDuplicateItem: (String) -> Unit,
-    onCopyItems: (Set<String>, String) -> Unit,
     onMoveItems: (Set<String>, String) -> Unit,
     onDeleteItems: (Set<String>) -> Unit,
-    onCompressToZip: (Set<String>, String, String) -> Unit,
-    onComputeSha256: suspend (String) -> String?,
     onCreatePlaylist: (String, List<String>) -> Unit,
     onAddToPlaylist: (String, String) -> Unit,
     onRemoveFromPlaylist: (String, String) -> Unit,
     onDeletePlaylist: (String) -> Unit,
-    subScreenContent: @Composable (FileSubScreen) -> Unit,
+    thumbnailLoader: (suspend (MediaItem) -> Bitmap?)? = null,
     modifier: Modifier = Modifier
 ) {
-    if (subScreen != FileSubScreen.MAIN) {
-        subScreenContent(subScreen)
-        return
-    }
-
-    var section by remember { mutableStateOf(FileSectionMode.OVERVIEW) }
-    var categoryFilter by remember { mutableStateOf<FileCategory?>(null) }
-    var sortField by remember { mutableStateOf(SortField.NAME) }
-    var sortDirection by remember { mutableStateOf(SortDirection.ASC) }
-    var layoutMode by remember { mutableStateOf(ViewLayoutMode.LIST) }
+    var view by remember { mutableStateOf(FileView.ALL) }
+    var sort by remember(state.preferences.defaultSort) { mutableStateOf(state.preferences.defaultSort) }
+    var layoutMode by remember(state.preferences.defaultLayout) { mutableStateOf(state.preferences.defaultLayout) }
+    var mediaFilter by remember { mutableStateOf(MediaFilter.ALL) }
     var folderId by remember { mutableStateOf<String?>(null) }
     var activePlaylistId by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
@@ -178,102 +146,66 @@ fun FileManagerScreen(
     var sortMenuExpanded by remember { mutableStateOf(false) }
 
     var textDialog by remember { mutableStateOf<FileTextDialog?>(null) }
-    var showCreateTextDialog by remember { mutableStateOf(false) }
     var confirmDialog by remember { mutableStateOf<FileConfirmDialog?>(null) }
     var moveIds by remember { mutableStateOf<Set<String>?>(null) }
-    var copyIds by remember { mutableStateOf<Set<String>?>(null) }
     var playlistTargetItemId by remember { mutableStateOf<String?>(null) }
-    var detailsEntry by remember { mutableStateOf<FileEntry?>(null) }
+    var detailsItem by remember { mutableStateOf<MediaItem?>(null) }
 
-    LaunchedEffect(Unit) {
-        onRefreshStorage()
-    }
-
-    LaunchedEffect(requestedCategoryFilter) {
-        if (requestedCategoryFilter != null) {
-            section = FileSectionMode.ALL_FILES
-            categoryFilter = requestedCategoryFilter
-            folderId = null
-            activePlaylistId = null
-            searching = false
-            query = ""
-            onClearRequestedCategory()
-        }
-    }
-
-    val foldersMode = section == FileSectionMode.FOLDERS
-    val playlistsMode = section == FileSectionMode.PLAYLISTS
-    val overviewMode = section == FileSectionMode.OVERVIEW && !searching && folderId == null && categoryFilter == null
+    val foldersMode = view == FileView.FOLDERS
+    val playlistsMode = view == FileView.PLAYLISTS
     val activeFolderId = if (foldersMode) (folderId ?: ROOT_FOLDER_ID) else folderId
     val activeFolder = activeFolderId?.let { id -> state.folders.find { it.id == id } }
     val activePlaylist = activePlaylistId?.let { pid -> state.playlists.find { it.id == pid } }
+
     val inSelectionMode = selectionActive || selected.isNotEmpty()
 
-    BackHandler(enabled = !overviewMode || inSelectionMode || searching) {
-        when {
-            inSelectionMode -> {
-                selected = emptySet()
-                selectionActive = false
-            }
-            searching -> {
-                searching = false
-                query = ""
-            }
-            playlistsMode && activePlaylistId != null -> activePlaylistId = null
-            foldersMode && (folderId ?: ROOT_FOLDER_ID) != ROOT_FOLDER_ID -> {
-                val cur = state.folders.find { it.id == folderId }
-                folderId = cur?.parentId ?: ROOT_FOLDER_ID
-            }
-            else -> {
-                section = FileSectionMode.OVERVIEW
-                folderId = null
-                categoryFilter = null
-            }
-        }
-    }
-
-    val visibleEntries = remember(
-        state.files,
+    val visibleItems = remember(
+        state.items,
         state.playlists,
-        section,
-        categoryFilter,
         foldersMode,
         playlistsMode,
         folderId,
         activePlaylistId,
+        view,
         query,
-        sortField,
-        sortDirection
+        sort,
+        mediaFilter
     ) {
-        val base: List<FileEntry> = when {
+        val base = when {
             playlistsMode && activePlaylist != null -> {
-                val byId = state.files.associateBy { it.id }
+                val byId = state.items.associateBy { it.id }
                 activePlaylist.itemIds.mapNotNull { byId[it] }
             }
             playlistsMode -> emptyList()
-            foldersMode -> state.filesFor(folderId = folderId ?: ROOT_FOLDER_ID)
-            folderId != null -> state.filesFor(folderId = folderId)
-            section == FileSectionMode.RECENT -> state.recentlyOpenedFiles
-            section == FileSectionMode.FAVORITES -> state.filesFor(favoritesOnly = true)
-            else -> state.filesFor()
+            foldersMode -> state.itemsFor(folderId = folderId ?: ROOT_FOLDER_ID)
+            folderId != null -> state.itemsFor(folderId = folderId)
+            view == FileView.RECENT -> state.recentlyPlayed
+            view == FileView.FAVORITES -> state.itemsFor(favoritesOnly = true)
+            else -> state.itemsFor()
         }
-        val filtered = base.filter { entry ->
-            val matchesCat = categoryFilter == null || entry.category == categoryFilter
-            val matchesQuery = query.isBlank() || entry.name.contains(query, ignoreCase = true)
-            matchesCat && matchesQuery
+        val filtered = base.filter { item ->
+            val matchesQuery = query.isBlank() ||
+                item.name.contains(query, ignoreCase = true) ||
+                (item.title?.contains(query, ignoreCase = true) == true) ||
+                (item.artist?.contains(query, ignoreCase = true) == true)
+            val matchesFilter = when (mediaFilter) {
+                MediaFilter.ALL -> true
+                MediaFilter.FAVORITES -> item.favorite
+                MediaFilter.RECENT -> item.lastPlayedAt != null
+                MediaFilter.LOCAL -> !item.isLinkedExternal
+                MediaFilter.EXTERNAL -> item.isLinkedExternal
+            }
+            matchesQuery && matchesFilter
         }
-        val sorted = when (sortField) {
-            SortField.NAME -> filtered.sortedBy { it.name.lowercase() }
-            SortField.DATE_MODIFIED -> filtered.sortedBy { it.modifiedAt.takeIf { m -> m > 0L } ?: it.addedAt }
-            SortField.SIZE -> filtered.sortedBy { it.sizeBytes }
-            SortField.TYPE -> filtered.sortedBy { it.category.label + "_" + it.name.lowercase() }
+        when (sort) {
+            MediaSort.NAME -> filtered.sortedBy { it.displayTitle.lowercase() }
+            MediaSort.ADDED -> filtered.sortedByDescending { it.addedAt }
+            MediaSort.SIZE -> filtered.sortedByDescending { it.sizeBytes }
         }
-        if (sortDirection == SortDirection.DESC) sorted.reversed() else sorted
     }
 
     val childFolders = if (foldersMode) {
         state.childFolders(activeFolderId ?: ROOT_FOLDER_ID)
-            .filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }
     } else {
         emptyList()
     }
@@ -296,26 +228,29 @@ fun FileManagerScreen(
         if (next.isEmpty()) selectionActive = false
     }
 
-    fun handleEntryAction(entry: FileEntry, action: FileTileAction) {
-        when (action) {
-            FileTileAction.DETAILS -> detailsEntry = entry
-            FileTileAction.SHARE -> onShareFiles(listOf(entry))
-            FileTileAction.RENAME -> {
-                val base = entry.name.substringBeforeLast('.', entry.name)
-                textDialog = FileTextDialog.RenameItem(entry, base)
-            }
-            FileTileAction.COPY -> copyIds = setOf(entry.id)
-            FileTileAction.MOVE -> moveIds = setOf(entry.id)
-            FileTileAction.DUPLICATE -> onDuplicateItem(entry.id)
-            FileTileAction.COMPRESS_ZIP -> textDialog = FileTextDialog.CompressZip(setOf(entry.id))
-            FileTileAction.ADD_TO_PLAYLIST -> playlistTargetItemId = entry.id
-            FileTileAction.DELETE -> {
-                if (playlistsMode && activePlaylist != null) {
-                    onRemoveFromPlaylist(activePlaylist.id, entry.id)
-                } else {
-                    confirmDialog = FileConfirmDialog.DeleteEntry(entry)
-                }
-            }
+    fun goBackFolder() {
+        if (playlistsMode && activePlaylistId != null) {
+            activePlaylistId = null
+            clearSelection()
+            return
+        }
+        val currentId = folderId ?: ROOT_FOLDER_ID
+        if (currentId == ROOT_FOLDER_ID) {
+            folderId = null
+            clearSelection()
+            return
+        }
+        val current = state.folders.find { it.id == currentId }
+        folderId = current?.parentId ?: ROOT_FOLDER_ID
+        clearSelection()
+    }
+
+    val canNavigateUp = (folderId != null && folderId != ROOT_FOLDER_ID) || (playlistsMode && activePlaylistId != null)
+    BackHandler(enabled = inSelectionMode || canNavigateUp) {
+        if (inSelectionMode) {
+            clearSelection()
+        } else {
+            goBackFolder()
         }
     }
 
@@ -323,8 +258,7 @@ fun FileManagerScreen(
         inSelectionMode -> "${selected.size} selected"
         playlistsMode && activePlaylist != null -> activePlaylist.name
         activeFolder != null -> activeFolder.name
-        categoryFilter != null -> categoryFilter!!.label
-        else -> "Files"
+        else -> "File manager"
     }
 
     Column(
@@ -336,137 +270,129 @@ fun FileManagerScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if ((folderId != null && folderId != ROOT_FOLDER_ID) || (playlistsMode && activePlaylistId != null)) {
+            if (canNavigateUp) {
                 IconButton(
-                    onClick = {
-                        if (playlistsMode && activePlaylistId != null) activePlaylistId = null
-                        else folderId = state.folders.find { it.id == folderId }?.parentId ?: ROOT_FOLDER_ID
-                        clearSelection()
-                    },
+                    onClick = { goBackFolder() },
                     modifier = Modifier.testTag("files_back_button")
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
                 }
             } else if (inSelectionMode) {
                 IconButton(
                     onClick = { clearSelection() },
                     modifier = Modifier.testTag("files_cancel_selection_button")
                 ) {
-                    Icon(Icons.Filled.Close, contentDescription = "Cancel selection")
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Cancel selection",
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
                 }
             }
 
-            if (searching) {
-                BasicTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onBackground),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    decorationBox = { inner ->
-                        Box(modifier = Modifier.fillMaxWidth()) {
-                            if (query.isEmpty()) {
-                                Text("Search files & folders", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            AnimatedContent(
+                targetState = searching,
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                label = "files_header_search",
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 4.dp)
+            ) { isSearching ->
+                if (isSearching) {
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            color = MaterialTheme.colorScheme.onBackground
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        decorationBox = { inner ->
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                if (query.isEmpty()) {
+                                    Text(
+                                        text = "Search files",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                inner()
                             }
-                            inner()
-                        }
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 6.dp)
-                        .testTag("files_search_input")
-                )
-            } else {
-                Text(
-                    text = heading,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 6.dp)
-                )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("files_search_input")
+                    )
+                } else {
+                    Text(
+                        text = heading,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             if (inSelectionMode) {
-                IconButton(onClick = {
-                    selected = if (selected.size == visibleEntries.size) emptySet()
-                    else visibleEntries.map { it.id }.toSet()
-                }) {
-                    Icon(Icons.Filled.SelectAll, contentDescription = "Select all")
-                }
-                IconButton(
-                    onClick = {
-                        val chosen = state.files.filter { it.id in selected }
-                        if (chosen.isNotEmpty()) onShareFiles(chosen)
-                    },
-                    enabled = selected.isNotEmpty()
-                ) {
-                    Icon(Icons.Filled.Share, contentDescription = "Share selected")
-                }
-                IconButton(
-                    onClick = { if (selected.isNotEmpty()) copyIds = selected },
-                    enabled = selected.isNotEmpty()
-                ) {
-                    Icon(Icons.Filled.ContentCopy, contentDescription = "Copy selected")
-                }
                 IconButton(
                     onClick = { if (selected.isNotEmpty()) moveIds = selected },
                     enabled = selected.isNotEmpty(),
                     modifier = Modifier.testTag("files_move_selected_button")
                 ) {
-                    Icon(Icons.Filled.DriveFileMove, contentDescription = "Move selected")
+                    Icon(
+                        imageVector = Icons.Filled.DriveFileMove,
+                        contentDescription = "Move selected",
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
                 }
                 IconButton(
-                    onClick = { if (selected.isNotEmpty()) textDialog = FileTextDialog.CompressZip(selected) },
-                    enabled = selected.isNotEmpty()
-                ) {
-                    Icon(Icons.Filled.FolderZip, contentDescription = "Compress to ZIP")
-                }
-                IconButton(
-                    onClick = { if (selected.isNotEmpty()) confirmDialog = FileConfirmDialog.DeleteSelected(selected) },
+                    onClick = {
+                        if (selected.isNotEmpty()) {
+                            confirmDialog = FileConfirmDialog.DeleteSelected(selected)
+                        }
+                    },
                     enabled = selected.isNotEmpty(),
                     modifier = Modifier.testTag("files_delete_selected_button")
                 ) {
-                    Icon(Icons.Filled.Delete, contentDescription = "Delete selected", tint = MaterialTheme.colorScheme.error)
+                    Icon(
+                        imageVector = Icons.Filled.Delete,
+                        contentDescription = "Delete selected",
+                        tint = MaterialTheme.colorScheme.error
+                    )
                 }
             } else {
                 IconButton(
                     onClick = {
                         searching = !searching
                         if (!searching) query = ""
-                        if (searching && section == FileSectionMode.OVERVIEW) {
-                            section = FileSectionMode.ALL_FILES
-                        }
                     },
                     modifier = Modifier.testTag("files_search_button")
                 ) {
                     Icon(
                         imageVector = if (searching) Icons.Filled.Close else Icons.Filled.Search,
-                        contentDescription = if (searching) "Close search" else "Search"
+                        contentDescription = if (searching) "Close search" else "Search",
+                        tint = MaterialTheme.colorScheme.onBackground
                     )
                 }
 
-                if (!overviewMode && visibleEntries.isNotEmpty()) {
-                    IconButton(
-                        onClick = {
-                            layoutMode = if (layoutMode == ViewLayoutMode.LIST) ViewLayoutMode.GRID else ViewLayoutMode.LIST
-                        }
-                    ) {
-                        Icon(
-                            imageVector = if (layoutMode == ViewLayoutMode.LIST) Icons.Filled.GridView else Icons.AutoMirrored.Filled.ViewList,
-                            contentDescription = "Toggle grid/list"
-                        )
-                    }
+                if (visibleItems.isNotEmpty()) {
                     IconButton(
                         onClick = { selectionActive = true },
                         modifier = Modifier.testTag("files_select_mode_button")
                     ) {
-                        Icon(Icons.Filled.CheckBox, contentDescription = "Select files")
+                        Icon(
+                            imageVector = Icons.Filled.CheckBox,
+                            contentDescription = "Select files",
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
                     }
                 }
 
@@ -475,55 +401,76 @@ fun FileManagerScreen(
                         onClick = { textDialog = FileTextDialog.NewFolder },
                         modifier = Modifier.testTag("files_new_folder_button")
                     ) {
-                        Icon(Icons.Filled.CreateNewFolder, contentDescription = "New folder")
-                    }
-                    IconButton(onClick = { showCreateTextDialog = true }) {
-                        Icon(Icons.Filled.NoteAdd, contentDescription = "New text file")
+                        Icon(
+                            imageVector = Icons.Filled.CreateNewFolder,
+                            contentDescription = "New folder",
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
                     }
                 } else if (playlistsMode && activePlaylist == null) {
                     IconButton(
                         onClick = { textDialog = FileTextDialog.NewPlaylist(null) },
                         modifier = Modifier.testTag("files_new_playlist_button")
                     ) {
-                        Icon(Icons.Filled.Add, contentDescription = "New playlist")
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = "New playlist",
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
                     }
                 }
 
-                if (!overviewMode) {
-                    Box {
-                        IconButton(
-                            onClick = { sortMenuExpanded = true },
-                            modifier = Modifier.testTag("files_sort_button")
-                        ) {
-                            Icon(Icons.Filled.SwapVert, contentDescription = "Sort files")
-                        }
-                        DropdownMenu(
-                            expanded = sortMenuExpanded,
-                            onDismissRequest = { sortMenuExpanded = false },
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                        ) {
-                            SortField.entries.forEach { option ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = option.label,
-                                            color = if (sortField == option) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                            fontWeight = if (sortField == option) FontWeight.SemiBold else FontWeight.Normal
-                                        )
-                                    },
-                                    onClick = {
-                                        if (sortField == option) {
-                                            sortDirection = if (sortDirection == SortDirection.ASC) SortDirection.DESC else SortDirection.ASC
+                IconButton(
+                    onClick = {
+                        layoutMode = if (layoutMode == FileLayoutMode.LIST) FileLayoutMode.GRID else FileLayoutMode.LIST
+                    },
+                    modifier = Modifier.testTag("files_layout_button")
+                ) {
+                    Icon(
+                        imageVector = if (layoutMode == FileLayoutMode.LIST) {
+                            Icons.Filled.GridView
+                        } else {
+                            Icons.AutoMirrored.Filled.ViewList
+                        },
+                        contentDescription = if (layoutMode == FileLayoutMode.LIST) "Switch to grid" else "Switch to list",
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+
+                Box {
+                    IconButton(
+                        onClick = { sortMenuExpanded = true },
+                        modifier = Modifier.testTag("files_sort_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SwapVert,
+                            contentDescription = "Sort files",
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = sortMenuExpanded,
+                        onDismissRequest = { sortMenuExpanded = false },
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                    ) {
+                        MediaSort.entries.forEach { option ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = option.label,
+                                        color = if (sort == option) {
+                                            MaterialTheme.colorScheme.primary
                                         } else {
-                                            sortField = option
-                                            sortDirection = if (option == SortField.SIZE || option == SortField.DATE_MODIFIED) {
-                                                SortDirection.DESC
-                                            } else SortDirection.ASC
-                                        }
-                                        sortMenuExpanded = false
-                                    }
-                                )
-                            }
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        fontWeight = if (sort == option) FontWeight.SemiBold else FontWeight.Normal
+                                    )
+                                },
+                                onClick = {
+                                    sort = option
+                                    sortMenuExpanded = false
+                                }
+                            )
                         }
                     }
                 }
@@ -532,7 +479,11 @@ fun FileManagerScreen(
                     onClick = { onImportClick(activeFolderId ?: ROOT_FOLDER_ID) },
                     modifier = Modifier.testTag("files_add_media_button")
                 ) {
-                    Icon(Icons.Filled.Add, contentDescription = "Add files")
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = "Add media",
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
                 }
             }
         }
@@ -543,102 +494,194 @@ fun FileManagerScreen(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.TopCenter
         ) {
-            LazyColumn(
-                modifier = Modifier
-                    .widthIn(max = 840.dp)
-                    .fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if ((folderId == null || folderId == ROOT_FOLDER_ID) && activePlaylistId == null && !searching) {
-                    item {
-                        Row(
-                            modifier = Modifier
-                                .horizontalScroll(rememberScrollState())
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(MaterialTheme.colorScheme.surface)
-                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
-                                .padding(4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            FileSectionMode.entries.forEach { tabView ->
-                                val active = section == tabView
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(
-                                            if (active) MaterialTheme.colorScheme.primary
-                                            else MaterialTheme.colorScheme.surface
-                                        )
-                                        .clickable {
-                                            section = tabView
-                                            folderId = if (tabView == FileSectionMode.FOLDERS) ROOT_FOLDER_ID else null
-                                            activePlaylistId = null
-                                            if (tabView != FileSectionMode.ALL_FILES) categoryFilter = null
-                                            clearSelection()
-                                        }
-                                        .padding(horizontal = 14.dp, vertical = 8.dp)
-                                        .testTag("file_view_tab_${tabView.name.lowercase()}")
-                                ) {
-                                    Text(
-                                        text = tabView.label,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+            if (layoutMode == FileLayoutMode.GRID && !playlistsMode) {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 168.dp),
+                    modifier = Modifier
+                        .widthIn(max = 960.dp)
+                        .fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if ((folderId == null || folderId == ROOT_FOLDER_ID) && !searching) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            FileViewTabsRow(
+                                currentView = view,
+                                onSelectView = { tabView ->
+                                    view = tabView
+                                    folderId = if (tabView == FileView.FOLDERS) ROOT_FOLDER_ID else null
+                                    activePlaylistId = null
+                                    clearSelection()
                                 }
-                            }
+                            )
                         }
                     }
-                }
 
-                if (overviewMode) {
-                    item {
-                        FileManagerOverviewContent(
-                            state = state,
-                            storageOverview = storageOverview,
-                            loadThumbnail = loadThumbnail,
-                            onSelectCategory = { cat ->
-                                categoryFilter = cat
-                                section = FileSectionMode.ALL_FILES
+                    if (!foldersMode && view == FileView.ALL) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            MediaFilterChipRow(
+                                selectedFilter = mediaFilter,
+                                onSelectFilter = { mediaFilter = it }
+                            )
+                        }
+                    }
+
+                    if (breadcrumbs.size > 1) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            BreadcrumbsBar(
+                                breadcrumbs = breadcrumbs,
+                                onSelectFolder = {
+                                    folderId = it
+                                    clearSelection()
+                                }
+                            )
+                        }
+                    }
+
+                    if (foldersMode) {
+                        gridItems(
+                            items = childFolders,
+                            key = { "g_folder_${it.id}" },
+                            span = { GridItemSpan(maxLineSpan) }
+                        ) { folder ->
+                            val itemCount = state.items.count { it.folderId == folder.id }
+                            val subCount = state.childFolders(folder.id).size
+                            FolderRowCard(
+                                folder = folder,
+                                itemCount = itemCount,
+                                subCount = subCount,
+                                onOpen = {
+                                    folderId = folder.id
+                                    clearSelection()
+                                },
+                                onRename = { textDialog = FileTextDialog.RenameFolder(folder) },
+                                onDelete = { confirmDialog = FileConfirmDialog.DeleteFolder(folder) }
+                            )
+                        }
+                    }
+
+                    if (visibleItems.isEmpty() && childFolders.isEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            EmptyFilesState(
+                                icon = {
+                                    Icon(
+                                        imageVector = if (view == FileView.FAVORITES) Icons.Filled.Favorite else Icons.Filled.FolderOpen,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(56.dp)
+                                    )
+                                },
+                                title = if (state.items.isEmpty()) "No imported files yet" else "Nothing here yet",
+                                subtitle = if (state.items.isEmpty()) {
+                                    "Add media to make a local library. Imported files stay inside this app."
+                                } else {
+                                    "Add a file or choose another section."
+                                },
+                                actionLabel = if (state.items.isEmpty()) "Add media" else null,
+                                onAction = { onImportClick(ROOT_FOLDER_ID) }
+                            )
+                        }
+                    }
+
+                    gridItemsIndexed(visibleItems, key = { _, item -> "fm_grid_${item.id}" }) { idx, item ->
+                        MediaGridCard(
+                            item = item,
+                            selected = item.id in selected,
+                            selectionMode = inSelectionMode,
+                            onLongPress = {
+                                selectionActive = true
+                                selected = selected + item.id
                             },
-                            onOpenLibraryRoot = {
-                                section = FileSectionMode.FOLDERS
-                                folderId = ROOT_FOLDER_ID
+                            onTap = {
+                                if (inSelectionMode) {
+                                    toggleSelect(item.id)
+                                } else {
+                                    onOpenMedia(visibleItems, idx)
+                                }
                             },
-                            onOpenStorageDashboard = { onChangeSubScreen(FileSubScreen.STORAGE_DASHBOARD) },
-                            onOpenLargeFiles = { onChangeSubScreen(FileSubScreen.LARGE_FILES) },
-                            onOpenDuplicates = { onChangeSubScreen(FileSubScreen.DUPLICATES) },
-                            onOpenOldMedia = { onChangeSubScreen(FileSubScreen.OLD_MEDIA) },
-                            onOpenRecycleBin = { onChangeSubScreen(FileSubScreen.RECYCLE_BIN) },
-                            onOpenInstalledApps = { onChangeSubScreen(FileSubScreen.INSTALLED_APPS) },
-                            onOpenSafFolder = { uri, label ->
-                                onOpenSafFolder(uri, label)
-                                onChangeSubScreen(FileSubScreen.SAF_BROWSER)
-                            },
-                            onLinkExternalFolder = onLinkExternalFolder,
-                            onOpenFile = { entry -> onOpenFile(entry, state.files) },
-                            onToggleFavorite = onToggleFavorite,
-                            onFileAction = ::handleEntryAction
+                            onFavorite = { onToggleFavorite(item.id) },
+                            thumbnailLoader = thumbnailLoader
                         )
                     }
-                } else {
-                    if (section == FileSectionMode.ALL_FILES) {
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .widthIn(max = 840.dp)
+                        .fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if ((folderId == null || folderId == ROOT_FOLDER_ID) && activePlaylistId == null && !searching) {
                         item {
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                FilterChip(
-                                    selected = categoryFilter == null,
-                                    onClick = { categoryFilter = null },
-                                    label = { Text("All") }
-                                )
-                                FileCategory.entries.forEach { cat ->
-                                    FilterChip(
-                                        selected = categoryFilter == cat,
-                                        onClick = { categoryFilter = cat },
-                                        label = { Text(cat.label) }
+                            FileViewTabsRow(
+                                currentView = view,
+                                onSelectView = { tabView ->
+                                    view = tabView
+                                    folderId = if (tabView == FileView.FOLDERS) ROOT_FOLDER_ID else null
+                                    activePlaylistId = null
+                                    clearSelection()
+                                }
+                            )
+                        }
+                    }
+
+                    if (!foldersMode && !playlistsMode && view == FileView.ALL) {
+                        item {
+                            MediaFilterChipRow(
+                                selectedFilter = mediaFilter,
+                                onSelectFilter = { mediaFilter = it }
+                            )
+                        }
+                    }
+
+                    if (visibleItems.isNotEmpty() && ((playlistsMode && activePlaylist != null) || view == FileView.FAVORITES)) {
+                        item {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(MaterialTheme.colorScheme.primaryContainer)
+                                        .clickable { onOpenMedia(visibleItems, 0) }
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PlayArrow,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
                                     )
+                                    Text(
+                                        text = "Play all",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                if (visibleItems.size > 1) {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                            .clickable { onOpenMedia(visibleItems.shuffled(), 0) }
+                                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Shuffle,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Shuffle",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -646,30 +689,13 @@ fun FileManagerScreen(
 
                     if (breadcrumbs.size > 1) {
                         item {
-                            FlowRow(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                breadcrumbs.forEachIndexed { idx, part ->
-                                    if (idx > 0) {
-                                        Text("/", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    val isLast = idx == breadcrumbs.lastIndex
-                                    Text(
-                                        text = part.name,
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
-                                            textDecoration = if (!isLast) TextDecoration.Underline else TextDecoration.None
-                                        ),
-                                        color = if (isLast) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.clickable {
-                                            folderId = part.id
-                                            clearSelection()
-                                        }
-                                    )
+                            BreadcrumbsBar(
+                                breadcrumbs = breadcrumbs,
+                                onSelectFolder = {
+                                    folderId = it
+                                    clearSelection()
                                 }
-                            }
+                            )
                         }
                     }
 
@@ -678,7 +704,12 @@ fun FileManagerScreen(
                             item {
                                 EmptyFilesState(
                                     icon = {
-                                        Icon(Icons.Filled.QueueMusic, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(56.dp))
+                                        Icon(
+                                            Icons.Filled.QueueMusic,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(56.dp)
+                                        )
                                     },
                                     title = "No playlists yet",
                                     subtitle = "Create a playlist to group audio or video tracks together.",
@@ -694,28 +725,33 @@ fun FileManagerScreen(
                                     onPlayAll = {
                                         val byId = state.items.associateBy { it.id }
                                         val queue = pl.itemIds.mapNotNull { byId[it] }
-                                        if (queue.isNotEmpty()) onOpenMediaQueue(queue, 0)
+                                        if (queue.isNotEmpty()) onOpenMedia(queue, 0)
                                     },
                                     onDelete = { confirmDialog = FileConfirmDialog.DeletePlaylist(pl) }
                                 )
                             }
                         }
                     } else if (foldersMode) {
-                        if (childFolders.isEmpty() && visibleEntries.isEmpty()) {
+                        if (childFolders.isEmpty() && visibleItems.isEmpty()) {
                             item {
                                 EmptyFilesState(
                                     icon = {
-                                        Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(56.dp))
+                                        Icon(
+                                            Icons.Filled.FolderOpen,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(56.dp)
+                                        )
                                     },
                                     title = "This folder is empty",
-                                    subtitle = "Add files, create a subfolder, or create a text note.",
-                                    actionLabel = "Add files",
+                                    subtitle = "Add media or create a folder to organize your library.",
+                                    actionLabel = "Add media",
                                     onAction = { onImportClick(activeFolderId ?: ROOT_FOLDER_ID) }
                                 )
                             }
                         } else {
                             items(childFolders, key = { it.id }) { folder ->
-                                val itemCount = state.files.count { it.folderId == folder.id }
+                                val itemCount = state.items.count { it.folderId == folder.id }
                                 val subCount = state.childFolders(folder.id).size
                                 FolderRowCard(
                                     folder = folder,
@@ -732,71 +768,71 @@ fun FileManagerScreen(
                         }
                     }
 
-                    if ((!foldersMode && !playlistsMode && visibleEntries.isEmpty()) ||
-                        (playlistsMode && activePlaylist != null && visibleEntries.isEmpty())
+                    if ((!foldersMode && !playlistsMode && visibleItems.isEmpty()) ||
+                        (playlistsMode && activePlaylist != null && visibleItems.isEmpty())
                     ) {
                         item {
                             EmptyFilesState(
                                 icon = {
-                                    Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(56.dp))
+                                    Icon(
+                                        imageVector = if (view == FileView.FAVORITES) Icons.Filled.Favorite else Icons.Filled.FolderOpen,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(56.dp)
+                                    )
                                 },
-                                title = if (state.files.isEmpty()) "No imported files yet" else "Nothing matches",
-                                subtitle = "Add media, documents, images, or archives to your local library.",
-                                actionLabel = "Add files",
-                                onAction = { onImportClick(activeFolderId ?: ROOT_FOLDER_ID) }
+                                title = if (state.items.isEmpty()) "No imported files yet" else "Nothing here yet",
+                                subtitle = if (state.items.isEmpty()) {
+                                    "Add media to make a local library. Imported files stay inside this app."
+                                } else {
+                                    "Add a file or choose another section."
+                                },
+                                actionLabel = if (state.items.isEmpty()) "Add media" else null,
+                                onAction = { onImportClick(ROOT_FOLDER_ID) }
                             )
                         }
                     }
 
-                    if (layoutMode == ViewLayoutMode.LIST) {
-                        itemsIndexed(visibleEntries, key = { _, e -> "fm_${e.id}" }) { _, entry ->
-                            FileEntryListTile(
-                                entry = entry,
-                                loadThumbnail = loadThumbnail,
-                                selected = entry.id in selected,
-                                selectionMode = inSelectionMode,
-                                onLongPress = {
-                                    selectionActive = true
-                                    selected = selected + entry.id
-                                },
-                                onTap = {
-                                    if (inSelectionMode) toggleSelect(entry.id)
-                                    else onOpenFile(entry, visibleEntries)
-                                },
-                                onFavorite = { onToggleFavorite(entry.id) },
-                                onMenuAction = { action -> handleEntryAction(entry, action) }
-                            )
-                        }
-                    } else {
-                        val chunked = visibleEntries.chunked(2)
-                        items(chunked, key = { row -> row.joinToString("_") { it.id } }) { pair ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                pair.forEach { entry ->
-                                    FileEntryGridTile(
-                                        entry = entry,
-                                        loadThumbnail = loadThumbnail,
-                                        selected = entry.id in selected,
-                                        selectionMode = inSelectionMode,
-                                        onLongPress = {
-                                            selectionActive = true
-                                            selected = selected + entry.id
-                                        },
-                                        onTap = {
-                                            if (inSelectionMode) toggleSelect(entry.id)
-                                            else onOpenFile(entry, visibleEntries)
-                                        },
-                                        onMenuAction = { action -> handleEntryAction(entry, action) },
-                                        modifier = Modifier.weight(1f)
-                                    )
+                    itemsIndexed(visibleItems, key = { _, item -> "fm_${item.id}" }) { idx, item ->
+                        MediaTile(
+                            item = item,
+                            selected = item.id in selected,
+                            selectionMode = inSelectionMode,
+                            thumbnailLoader = thumbnailLoader,
+                            onLongPress = {
+                                selectionActive = true
+                                selected = selected + item.id
+                            },
+                            onTap = {
+                                if (inSelectionMode) {
+                                    toggleSelect(item.id)
+                                } else {
+                                    onOpenMedia(visibleItems, idx)
                                 }
-                                if (pair.size == 1) {
-                                    Spacer(modifier = Modifier.weight(1f))
+                            },
+                            onFavorite = { onToggleFavorite(item.id) },
+                            onMenuAction = { action ->
+                                when (action) {
+                                    MediaTileAction.DETAILS -> detailsItem = item
+                                    MediaTileAction.RENAME -> {
+                                        val base = item.name.substringBeforeLast('.', item.name)
+                                        textDialog = FileTextDialog.RenameItem(item, base)
+                                    }
+                                    MediaTileAction.DUPLICATE -> onDuplicateItem(item.id)
+                                    MediaTileAction.MOVE -> moveIds = setOf(item.id)
+                                    MediaTileAction.ADD_TO_PLAYLIST -> playlistTargetItemId = item.id
+                                    MediaTileAction.DELETE -> {
+                                        if (playlistsMode && activePlaylist != null) {
+                                            onRemoveFromPlaylist(activePlaylist.id, item.id)
+                                        } else if (!state.preferences.confirmBeforeDelete) {
+                                            onDeleteItems(setOf(item.id))
+                                        } else {
+                                            confirmDialog = FileConfirmDialog.DeleteItem(item)
+                                        }
+                                    }
                                 }
                             }
-                        }
+                        )
                     }
                 }
             }
@@ -835,7 +871,7 @@ fun FileManagerScreen(
                 onCancel = { textDialog = null },
                 onSave = { name ->
                     textDialog = null
-                    onRenameItem(dlg.entry.id, name)
+                    onRenameItem(dlg.item.id, name)
                 }
             )
         }
@@ -850,38 +886,14 @@ fun FileManagerScreen(
                 }
             )
         }
-        is FileTextDialog.CompressZip -> {
-            TextPromptDialog(
-                title = "Create ZIP archive",
-                label = "Archive name",
-                initialValue = "archive.zip",
-                onCancel = { textDialog = null },
-                onSave = { name ->
-                    textDialog = null
-                    onCompressToZip(dlg.entryIds, name, folderId ?: ROOT_FOLDER_ID)
-                    clearSelection()
-                }
-            )
-        }
         null -> {}
-    }
-
-    if (showCreateTextDialog) {
-        CreateTextFileDialog(
-            onCancel = { showCreateTextDialog = false },
-            onCreate = { name, content ->
-                showCreateTextDialog = false
-                onCreateTextFile(name, content, folderId ?: ROOT_FOLDER_ID)
-            }
-        )
     }
 
     when (val dlg = confirmDialog) {
         is FileConfirmDialog.DeleteFolder -> {
             ConfirmDialog(
                 title = "Delete “${dlg.folder.name}”?",
-                message = "Files and subfolders will move safely to the parent folder.",
-                isDestructive = true,
+                message = "Items and subfolders will move to the parent folder. Duplicate folder names will get a suffix.",
                 onCancel = { confirmDialog = null },
                 onConfirm = {
                     confirmDialog = null
@@ -889,30 +901,26 @@ fun FileManagerScreen(
                 }
             )
         }
-        is FileConfirmDialog.DeleteEntry -> {
+        is FileConfirmDialog.DeleteItem -> {
             ConfirmDialog(
-                title = if (dlg.entry.isLinkedExternal) "Remove link “${dlg.entry.name}”?" else "Move “${dlg.entry.name}” to Recycle Bin?",
-                message = if (dlg.entry.isLinkedExternal) {
+                title = "Delete “${dlg.item.name}”?",
+                message = if (dlg.item.isLinkedExternal) {
                     "This removes the link from PD PLAYER. The original file on your device is kept."
                 } else {
-                    "You can restore this file from PD PLAYER's Recycle Bin or delete it permanently later."
+                    "This removes the imported copy from PD PLAYER."
                 },
-                confirmLabel = if (dlg.entry.isLinkedExternal) "Remove link" else "Move to Bin",
-                isDestructive = true,
                 onCancel = { confirmDialog = null },
                 onConfirm = {
                     confirmDialog = null
-                    onDeleteItems(setOf(dlg.entry.id))
+                    onDeleteItems(setOf(dlg.item.id))
                 }
             )
         }
         is FileConfirmDialog.DeleteSelected -> {
             val count = dlg.ids.size
             ConfirmDialog(
-                title = "Move $count selected ${if (count == 1) "file" else "files"} to Recycle Bin?",
-                message = "App-owned files move to Recycle Bin. External SAF links are only unlinked.",
-                confirmLabel = "Move to Bin",
-                isDestructive = true,
+                title = "Delete $count selected ${if (count == 1) "file" else "files"}?",
+                message = "This removes the selected items from PD PLAYER.",
                 onCancel = { confirmDialog = null },
                 onConfirm = {
                     confirmDialog = null
@@ -925,7 +933,6 @@ fun FileManagerScreen(
             ConfirmDialog(
                 title = "Delete playlist “${dlg.playlist.name}”?",
                 message = "Your media files will remain in the library.",
-                isDestructive = true,
                 onCancel = { confirmDialog = null },
                 onConfirm = {
                     confirmDialog = null
@@ -938,27 +945,12 @@ fun FileManagerScreen(
 
     moveIds?.let { ids ->
         MoveToFolderDialog(
-            title = "Move to folder",
             folders = state.folders,
             folderPathProvider = { state.folderPath(it) },
             onCancel = { moveIds = null },
             onSelect = { targetFolderId ->
                 moveIds = null
                 onMoveItems(ids, targetFolderId)
-                clearSelection()
-            }
-        )
-    }
-
-    copyIds?.let { ids ->
-        MoveToFolderDialog(
-            title = "Copy to folder",
-            folders = state.folders,
-            folderPathProvider = { state.folderPath(it) },
-            onCancel = { copyIds = null },
-            onSelect = { targetFolderId ->
-                copyIds = null
-                onCopyItems(ids, targetFolderId)
                 clearSelection()
             }
         )
@@ -979,14 +971,86 @@ fun FileManagerScreen(
         )
     }
 
-    detailsEntry?.let { entry ->
-        val pathLabel = state.folderPath(entry.folderId).joinToString(" / ") { it.name }.ifBlank { "Library" }
-        FileEntryDetailsSheet(
-            entry = entry,
-            folderPathLabel = pathLabel,
-            onComputeSha256 = { onComputeSha256(entry.id) },
-            onDismiss = { detailsEntry = null }
-        )
+    detailsItem?.let { item ->
+        DetailsBottomSheet(item = item, onDismiss = { detailsItem = null })
+    }
+}
+
+@Composable
+private fun FileViewTabsRow(
+    currentView: FileView,
+    onSelectView: (FileView) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .horizontalScroll(rememberScrollState())
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        FileView.entries.forEach { tabView ->
+            val active = currentView == tabView
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        if (active) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.surface
+                    )
+                    .clickable { onSelectView(tabView) }
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .testTag("file_view_tab_${tabView.name.lowercase()}")
+            ) {
+                Text(
+                    text = tabView.label,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (active) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BreadcrumbsBar(
+    breadcrumbs: List<LibraryFolder>,
+    onSelectFolder: (String) -> Unit
+) {
+    FlowRow(
+        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        breadcrumbs.forEachIndexed { idx, part ->
+            if (idx > 0) {
+                Text(
+                    text = "/",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            val isLast = idx == breadcrumbs.lastIndex
+            Text(
+                text = part.name,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
+                    textDecoration = if (!isLast) TextDecoration.Underline else TextDecoration.None
+                ),
+                color = if (isLast) {
+                    MaterialTheme.colorScheme.onBackground
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.clickable { onSelectFolder(part.id) }
+            )
+        }
     }
 }
 
@@ -1019,7 +1083,11 @@ private fun FolderRowCard(
                 .background(MaterialTheme.colorScheme.primaryContainer),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Filled.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Icon(
+                imageVector = Icons.Filled.Folder,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
         }
         Spacer(modifier = Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -1038,17 +1106,30 @@ private fun FolderRowCard(
         }
         Box {
             IconButton(onClick = { menuExpanded = true }) {
-                Icon(Icons.Filled.MoreVert, contentDescription = "Folder actions for ${folder.name}", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(
+                    imageVector = Icons.Filled.MoreVert,
+                    contentDescription = "Folder actions for ${folder.name}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
             DropdownMenu(
                 expanded = menuExpanded,
                 onDismissRequest = { menuExpanded = false },
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
             ) {
-                DropdownMenuItem(text = { Text("Rename") }, onClick = { menuExpanded = false; onRename() })
+                DropdownMenuItem(
+                    text = { Text("Rename") },
+                    onClick = {
+                        menuExpanded = false
+                        onRename()
+                    }
+                )
                 DropdownMenuItem(
                     text = { Text("Delete folder", color = MaterialTheme.colorScheme.error) },
-                    onClick = { menuExpanded = false; onDelete() }
+                    onClick = {
+                        menuExpanded = false
+                        onDelete()
+                    }
                 )
             }
         }
@@ -1079,7 +1160,11 @@ private fun PlaylistRowCard(
                 .background(MaterialTheme.colorScheme.primaryContainer),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Filled.QueueMusic, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Icon(
+                imageVector = Icons.Filled.QueueMusic,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
         }
         Spacer(modifier = Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -1098,11 +1183,19 @@ private fun PlaylistRowCard(
         }
         if (playlist.itemIds.isNotEmpty()) {
             IconButton(onClick = onPlayAll) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = "Play playlist", tint = MaterialTheme.colorScheme.primary)
+                Icon(
+                    imageVector = Icons.Filled.PlayArrow,
+                    contentDescription = "Play playlist",
+                    tint = MaterialTheme.colorScheme.primary
+                )
             }
         }
         IconButton(onClick = onDelete) {
-            Icon(Icons.Filled.Delete, contentDescription = "Delete playlist", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(
+                imageVector = Icons.Filled.Delete,
+                contentDescription = "Delete playlist",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -1118,7 +1211,7 @@ private fun EmptyFilesState(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 48.dp),
+            .padding(horizontal = 24.dp, vertical = 56.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         icon()
@@ -1138,7 +1231,10 @@ private fun EmptyFilesState(
         )
         if (actionLabel != null) {
             Spacer(modifier = Modifier.height(20.dp))
-            Button(onClick = onAction, shape = RoundedCornerShape(999.dp)) {
+            Button(
+                onClick = onAction,
+                shape = RoundedCornerShape(999.dp)
+            ) {
                 Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(actionLabel)

@@ -1,6 +1,12 @@
 package com.example.ui.screens
 
+import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,15 +21,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -40,15 +53,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.LibraryState
+import com.example.model.FileLayoutMode
+import com.example.model.MediaFilter
 import com.example.model.MediaItem
 import com.example.model.MediaKind
 import com.example.model.MediaSort
+import com.example.ui.components.MediaFilterChipRow
+import com.example.ui.components.MediaGridCard
 import com.example.ui.components.MediaTile
 
 @Composable
@@ -58,21 +76,35 @@ fun MediaCategoryScreen(
     onImportClick: () -> Unit,
     onOpenMedia: (List<MediaItem>, Int) -> Unit,
     onToggleFavorite: (String) -> Unit,
+    thumbnailLoader: (suspend (MediaItem) -> Bitmap?)? = null,
     modifier: Modifier = Modifier
 ) {
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
-    var sort by remember { mutableStateOf(MediaSort.NAME) }
+    var sort by remember(state.preferences.defaultSort) { mutableStateOf(state.preferences.defaultSort) }
+    var layoutMode by remember(state.preferences.defaultLayout) { mutableStateOf(state.preferences.defaultLayout) }
+    var activeFilter by remember { mutableStateOf(MediaFilter.ALL) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
 
     val title = if (kind == MediaKind.VIDEO) "Videos" else "Music"
 
-    val items = remember(state.items, kind, query, sort) {
+    val items = remember(state.items, kind, query, sort, activeFilter) {
         val filtered = state.itemsFor(kind = kind).filter { item ->
-            query.isBlank() || item.name.contains(query, ignoreCase = true)
+            val matchesQuery = query.isBlank() ||
+                item.name.contains(query, ignoreCase = true) ||
+                (item.title?.contains(query, ignoreCase = true) == true) ||
+                (item.artist?.contains(query, ignoreCase = true) == true)
+            val matchesFilter = when (activeFilter) {
+                MediaFilter.ALL -> true
+                MediaFilter.FAVORITES -> item.favorite
+                MediaFilter.RECENT -> item.lastPlayedAt != null
+                MediaFilter.LOCAL -> !item.isLinkedExternal
+                MediaFilter.EXTERNAL -> item.isLinkedExternal
+            }
+            matchesQuery && matchesFilter
         }
         when (sort) {
-            MediaSort.NAME -> filtered.sortedBy { it.name.lowercase() }
+            MediaSort.NAME -> filtered.sortedBy { it.displayTitle.lowercase() }
             MediaSort.ADDED -> filtered.sortedByDescending { it.addedAt }
             MediaSort.SIZE -> filtered.sortedByDescending { it.sizeBytes }
         }
@@ -90,38 +122,44 @@ fun MediaCategoryScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            if (searching) {
-                BasicTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                        color = MaterialTheme.colorScheme.onBackground
-                    ),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    decorationBox = { inner ->
-                        Box(modifier = Modifier.fillMaxWidth()) {
-                            if (query.isEmpty()) {
-                                Text(
-                                    text = "Search this library",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+            AnimatedContent(
+                targetState = searching,
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                label = "category_search_anim",
+                modifier = Modifier.weight(1f)
+            ) { isSearching ->
+                if (isSearching) {
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            color = MaterialTheme.colorScheme.onBackground
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        decorationBox = { inner ->
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                if (query.isEmpty()) {
+                                    Text(
+                                        text = "Search $title",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                inner()
                             }
-                            inner()
-                        }
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("category_search_input")
-                )
-            } else {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.weight(1f)
-                )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("category_search_input")
+                    )
+                } else {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                }
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -135,6 +173,23 @@ fun MediaCategoryScreen(
                     Icon(
                         imageVector = if (searching) Icons.Filled.Close else Icons.Filled.Search,
                         contentDescription = if (searching) "Close search" else "Search",
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        layoutMode = if (layoutMode == FileLayoutMode.LIST) FileLayoutMode.GRID else FileLayoutMode.LIST
+                    },
+                    modifier = Modifier.testTag("category_layout_button")
+                ) {
+                    Icon(
+                        imageVector = if (layoutMode == FileLayoutMode.LIST) {
+                            Icons.Filled.GridView
+                        } else {
+                            Icons.AutoMirrored.Filled.ViewList
+                        },
+                        contentDescription = if (layoutMode == FileLayoutMode.LIST) "Switch to grid" else "Switch to list",
                         tint = MaterialTheme.colorScheme.onBackground
                     )
                 }
@@ -192,6 +247,74 @@ fun MediaCategoryScreen(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
 
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            MediaFilterChipRow(
+                selectedFilter = activeFilter,
+                onSelectFilter = { activeFilter = it }
+            )
+
+            if (items.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .clickable { onOpenMedia(items, 0) }
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                            .testTag("category_play_all_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Play all (${items.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    if (items.size > 1) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .clickable { onOpenMedia(items.shuffled(), 0) }
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                                .testTag("category_shuffle_all_button"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Shuffle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Shuffle",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         Box(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.TopCenter
@@ -213,23 +336,23 @@ fun MediaCategoryScreen(
                     )
                     Spacer(modifier = Modifier.height(14.dp))
                     Text(
-                        text = if (query.isEmpty()) "No $title yet" else "No matches",
+                        text = if (query.isEmpty() && activeFilter == MediaFilter.ALL) "No $title yet" else "No matches",
                         style = MaterialTheme.typography.headlineSmall,
                         color = MaterialTheme.colorScheme.onBackground,
                         textAlign = TextAlign.Center
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = if (query.isEmpty()) {
+                        text = if (query.isEmpty() && activeFilter == MediaFilter.ALL) {
                             "Add files to your local library to see them here."
                         } else {
-                            "Try another name."
+                            "Try clearing your filter or searching another name."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
-                    if (query.isEmpty()) {
+                    if (query.isEmpty() && activeFilter == MediaFilter.ALL) {
                         Spacer(modifier = Modifier.height(20.dp))
                         Button(
                             onClick = onImportClick,
@@ -240,6 +363,25 @@ fun MediaCategoryScreen(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Add media")
                         }
+                    }
+                }
+            } else if (layoutMode == FileLayoutMode.GRID) {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 168.dp),
+                    modifier = Modifier
+                        .widthIn(max = 960.dp)
+                        .fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    gridItemsIndexed(items, key = { _, item -> "grid_${item.id}" }) { idx, item ->
+                        MediaGridCard(
+                            item = item,
+                            onTap = { onOpenMedia(items, idx) },
+                            onFavorite = { onToggleFavorite(item.id) },
+                            thumbnailLoader = thumbnailLoader
+                        )
                     }
                 }
             } else {
@@ -254,7 +396,8 @@ fun MediaCategoryScreen(
                         MediaTile(
                             item = item,
                             onTap = { onOpenMedia(items, idx) },
-                            onFavorite = { onToggleFavorite(item.id) }
+                            onFavorite = { onToggleFavorite(item.id) },
+                            thumbnailLoader = thumbnailLoader
                         )
                     }
                 }
