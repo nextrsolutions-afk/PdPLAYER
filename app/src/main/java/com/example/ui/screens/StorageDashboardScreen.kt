@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
@@ -51,12 +54,19 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.model.DeviceCollectionFilter
+import com.example.model.DeviceScanState
+import com.example.model.DocumentSubType
 import com.example.model.FileCategory
 import com.example.model.StorageOverview
+import com.example.model.StoragePermissionStatus
 import com.example.model.formatBytes
+import com.example.ui.components.StoragePermissionBannerCard
 import com.example.ui.theme.JetBrainsMonoFamily
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StorageDashboardScreen(
     overview: StorageOverview?,
@@ -68,7 +78,12 @@ fun StorageDashboardScreen(
     onOpenRecycleBin: () -> Unit,
     onOpenInstalledApps: () -> Unit,
     onOpenCategory: (FileCategory) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    permissionStatus: StoragePermissionStatus? = null,
+    scanState: DeviceScanState? = null,
+    onRequestPermission: (() -> Unit)? = null,
+    onTriggerRescan: (() -> Unit)? = null,
+    onSelectCollection: ((DeviceCollectionFilter) -> Unit)? = null
 ) {
     BackHandler { onBack() }
 
@@ -100,7 +115,13 @@ fun StorageDashboardScreen(
                 modifier = Modifier.weight(1f)
             )
             IconButton(
-                onClick = onRefresh,
+                onClick = {
+                    if (permissionStatus?.isGranted == true && onTriggerRescan != null) {
+                        onTriggerRescan()
+                    } else {
+                        onRefresh()
+                    }
+                },
                 modifier = Modifier.testTag("storage_refresh_button")
             ) {
                 Icon(Icons.Filled.Refresh, contentDescription = "Refresh storage")
@@ -122,6 +143,15 @@ fun StorageDashboardScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
+                    if (permissionStatus != null && !permissionStatus.isGranted && onRequestPermission != null) {
+                        item {
+                            StoragePermissionBannerCard(
+                                status = permissionStatus,
+                                onRequestPermission = onRequestPermission
+                            )
+                        }
+                    }
+
                     // Device Storage Donut & Chart Card
                     item {
                         StorageOverviewCard(overview = overview)
@@ -130,6 +160,99 @@ fun StorageDashboardScreen(
                     // Explicit Transparency Card (App-Accessible vs Device vs Restricted)
                     item {
                         StorageScopeHonestyCard(overview = overview)
+                    }
+
+                    // Downloads & Document Subtypes summary when device files are indexed
+                    if (overview.deviceIndexedFiles > 0) {
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Downloads & document breakdown",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(MaterialTheme.colorScheme.surface)
+                                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
+                                        .clickable(enabled = onSelectCollection != null) {
+                                            onSelectCollection?.invoke(DeviceCollectionFilter.DOWNLOADS)
+                                        }
+                                        .padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Filled.Download, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column {
+                                            Text(
+                                                text = "Downloads folder",
+                                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = "${overview.downloadsCount} files",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = formatBytes(overview.downloadsBytes),
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily, fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+
+                                if (overview.documentSubtypes.isNotEmpty()) {
+                                    FlowRow(
+                                        maxItemsInEachRow = 3,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        overview.documentSubtypes.forEach { stat ->
+                                            val collection = when (stat.subtype) {
+                                                DocumentSubType.PDF -> DeviceCollectionFilter.PDF
+                                                DocumentSubType.WORD -> DeviceCollectionFilter.WORD
+                                                DocumentSubType.EXCEL -> DeviceCollectionFilter.EXCEL
+                                                DocumentSubType.POWERPOINT -> DeviceCollectionFilter.POWERPOINT
+                                                DocumentSubType.TEXT -> DeviceCollectionFilter.TEXT
+                                                DocumentSubType.OTHER -> DeviceCollectionFilter.OTHER
+                                            }
+                                            Column(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(MaterialTheme.colorScheme.surface)
+                                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                                                    .clickable(enabled = onSelectCollection != null) {
+                                                        onSelectCollection?.invoke(collection)
+                                                    }
+                                                    .padding(12.dp)
+                                            ) {
+                                                Text(
+                                                    text = stat.subtype.label,
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = "${stat.fileCount} · ${formatBytes(stat.totalBytes)}",
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Cleanup & Analysis Tools (Samsung My Files style)
@@ -184,8 +307,9 @@ fun StorageDashboardScreen(
 
                     // Category Breakdown
                     item {
+                        val scanSuffix = if (scanState?.isScanning == true) " (Scanning…)" else ""
                         Text(
-                            text = "Accessible categories (${overview.scannedFileCount} files)",
+                            text = "Accessible categories (${overview.scannedFileCount} files)$scanSuffix",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onBackground,
                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
@@ -231,6 +355,45 @@ fun StorageDashboardScreen(
                                 ),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
+                        }
+                    }
+
+                    // Largest files preview
+                    if (overview.largestFiles.isNotEmpty()) {
+                        item {
+                            Text(
+                                text = "Largest indexed files",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                            )
+                        }
+                        items(overview.largestFiles.take(4), key = { "lg_${it.id}" }) { entry ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                                    .clickable { onOpenLargeFiles() }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = entry.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(end = 12.dp)
+                                )
+                                Text(
+                                    text = formatBytes(entry.sizeBytes),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
                     }
 
@@ -290,11 +453,13 @@ fun StorageDashboardScreen(
 private fun StorageOverviewCard(overview: StorageOverview) {
     val total = overview.deviceTotalBytes.coerceAtLeast(1L).toFloat()
     val appPrivateFrac = (overview.appPrivateBytes / total).coerceIn(0f, 1f)
+    val deviceIndexedFrac = (overview.deviceIndexedBytes / total).coerceIn(0f, 1f)
     val recycleFrac = (overview.recycleBinBytes / total).coerceIn(0f, 1f)
     val osFrac = (overview.osAndOtherAppsBytes / total).coerceIn(0f, 1f)
     val usedPct = ((overview.deviceUsedBytes.toDouble() / total) * 100.0).toInt().coerceIn(0, 100)
 
     val primaryColor = MaterialTheme.colorScheme.primary
+    val sharedColor = Color(0xFF34D399)
     val recycleColor = Color(0xFFF59E0B)
     val osColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
     val trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
@@ -337,6 +502,17 @@ private fun StorageOverviewCard(overview: StorageOverview) {
                             style = stroke
                         )
                         angle += osSweep
+                    }
+                    val devSweep = deviceIndexedFrac * 360f
+                    if (devSweep > 0.5f) {
+                        drawArc(
+                            color = sharedColor,
+                            startAngle = angle,
+                            sweepAngle = devSweep.coerceAtLeast(3f),
+                            useCenter = false,
+                            style = stroke
+                        )
+                        angle += devSweep
                     }
                     val appSweep = appPrivateFrac * 360f
                     if (appSweep > 0.5f) {
@@ -386,6 +562,7 @@ private fun StorageOverviewCard(overview: StorageOverview) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(4.dp))
+                LegendDotRow(sharedColor, "Shared device files", formatBytes(overview.deviceIndexedBytes))
                 LegendDotRow(primaryColor, "PD PLAYER library", formatBytes(overview.appPrivateBytes))
                 LegendDotRow(recycleColor, "Recycle Bin", formatBytes(overview.recycleBinBytes))
                 LegendDotRow(osColor, "OS, System & other apps", formatBytes(overview.osAndOtherAppsBytes))
@@ -443,11 +620,12 @@ private fun StorageScopeHonestyCard(overview: StorageOverview) {
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
-                text = "App-accessible files total ${formatBytes(overview.totalAccessibleBytes)} " +
-                    "(${formatBytes(overview.appPrivateBytes)} in PD PLAYER + " +
-                    "${formatBytes(overview.linkedAccessibleBytes)} in linked SAF folders + " +
+                text = "Accessible files total ${formatBytes(overview.totalAccessibleBytes)} " +
+                    "(${formatBytes(overview.deviceIndexedBytes)} across ${overview.deviceIndexedFiles} indexed shared files, " +
+                    "${formatBytes(overview.appPrivateBytes)} in PD PLAYER, " +
+                    "${formatBytes(overview.linkedAccessibleBytes)} in linked SAF folders, " +
                     "${formatBytes(overview.recycleBinBytes)} in Recycle Bin). " +
-                    "The remaining ${formatBytes(overview.osAndOtherAppsBytes)} belongs to Android OS and other apps, which Android sandboxing restricts from direct inspection.",
+                    "The remaining ${formatBytes(overview.osAndOtherAppsBytes)} belongs to Android OS, Android/data, Android/obb, and system partitions protected by Android security.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

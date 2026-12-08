@@ -61,6 +61,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -75,7 +76,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.model.DeviceCollectionFilter
 import com.example.model.FileCategory
 import com.example.model.FileEntry
 import com.example.model.MediaItem
@@ -88,6 +93,7 @@ import com.example.ui.components.ImportingProgressDialog
 import com.example.ui.components.LibraryLoadingSkeleton
 import com.example.ui.components.rememberReducedMotion
 import com.example.ui.screens.ArchiveManagerScreen
+import com.example.ui.screens.DeviceDirectoryScreen
 import com.example.ui.screens.DuplicatesScreen
 import com.example.ui.screens.FileManagerScreen
 import com.example.ui.screens.HomeScreen
@@ -135,14 +141,18 @@ fun LibraryShell(
     onLaunchLinkExternalFolder: () -> Unit,
     onLaunchSubtitlePicker: () -> Unit,
     onEnterPip: () -> Unit,
-    onEnsureNotificationPermissionIfNeeded: (MediaKind) -> Unit = {}
+    onEnsureNotificationPermissionIfNeeded: (MediaKind) -> Unit = {},
+    onRequestStoragePermission: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val state by viewModel.libraryState.collectAsStateWithLifecycle()
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val controller by viewModel.controllerFlow.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val importing by viewModel.importing.collectAsStateWithLifecycle()
+    val deviceFilesState by viewModel.deviceFilesState.collectAsStateWithLifecycle()
+    val deviceBrowserState by viewModel.deviceBrowserState.collectAsStateWithLifecycle()
 
     val storageOverview by viewModel.fileTools.storageOverview.collectAsStateWithLifecycle()
     val largeFilesState by viewModel.fileTools.largeFiles.collectAsStateWithLifecycle()
@@ -159,7 +169,19 @@ fun LibraryShell(
     var importSheetTargetFolder by remember { mutableStateOf<String?>(null) }
     var activeToolRoute by remember { mutableStateOf<FileToolRoute?>(null) }
     var requestedCategoryFilter by remember { mutableStateOf<FileCategory?>(null) }
+    var requestedCollectionFilter by remember { mutableStateOf<DeviceCollectionFilter?>(null) }
+    var showDeviceDirectoryBrowser by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshStoragePermissionStatus(wasExplicitRequest = false)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val openMediaWithPermissions: (List<MediaItem>, Int) -> Unit = { queue, idx ->
         queue.getOrNull(idx)?.let { target ->
@@ -216,6 +238,7 @@ fun LibraryShell(
 
     val hasFullscreenOverlay = activeToolRoute != null ||
         safBrowserState.treeUri != null ||
+        showDeviceDirectoryBrowser ||
         activeViewer != null ||
         playerState.isOpen
 
@@ -392,7 +415,19 @@ fun LibraryShell(
                                             onOpenSafFolder = { uri, label ->
                                                 viewModel.fileTools.openSafFolder(uri, label)
                                             },
-                                            onLinkExternalFolder = onLaunchLinkExternalFolder
+                                            onLinkExternalFolder = onLaunchLinkExternalFolder,
+                                            deviceFilesState = deviceFilesState,
+                                            onDeviceQueryChanged = viewModel::updateDeviceFileQuery,
+                                            onLoadMoreDeviceFiles = viewModel::loadNextDeviceFilesPage,
+                                            onRequestStoragePermission = onRequestStoragePermission,
+                                            onTriggerDeviceScan = { viewModel.startDeviceScan(incremental = true) },
+                                            onCancelDeviceScan = viewModel::cancelDeviceScan,
+                                            onOpenDeviceBrowser = { path ->
+                                                viewModel.openDeviceDirectory(path)
+                                                showDeviceDirectoryBrowser = true
+                                            },
+                                            requestedCollectionFilter = requestedCollectionFilter,
+                                            onClearRequestedCollection = { requestedCollectionFilter = null }
                                         )
                                         LibraryTab.SETTINGS -> SettingsScreen(
                                             state = state,
@@ -402,7 +437,9 @@ fun LibraryShell(
                                             onClearPlaybackHistory = { viewModel.clearPlaybackHistory() },
                                             onSyncLinkedFolders = { viewModel.syncLinkedFolders() },
                                             onUnlinkFolder = { viewModel.unlinkExternalFolder(it) },
-                                            onLinkFolderClick = onLaunchLinkExternalFolder
+                                            onLinkFolderClick = onLaunchLinkExternalFolder,
+                                            onRequestStoragePermission = onRequestStoragePermission,
+                                            onRescanDeviceStorage = { viewModel.startDeviceScan(incremental = true) }
                                         )
                                     }
                                 }
@@ -416,6 +453,44 @@ fun LibraryShell(
                             }
                         }
                     }
+                }
+            }
+
+            // Complete device shared storage directory explorer overlay
+            if (showDeviceDirectoryBrowser &&
+                activeToolRoute == null &&
+                safBrowserState.treeUri == null &&
+                activeViewer == null
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background)
+                        .safeDrawingPadding()
+                ) {
+                    DeviceDirectoryScreen(
+                        state = deviceBrowserState,
+                        loadThumbnail = viewModel.fileTools::loadThumbnail,
+                        onNavigateTo = { path -> viewModel.openDeviceDirectory(path) },
+                        onNavigateUp = viewModel::navigateDeviceUp,
+                        onRefresh = viewModel::refreshCurrentDeviceDirectory,
+                        onToggleShowHidden = viewModel::toggleShowHiddenDeviceFiles,
+                        onUpdateSort = viewModel::updateDeviceBrowserSort,
+                        onCreateFolder = viewModel::createDeviceFolder,
+                        onCreateTextFile = viewModel::createDeviceTextFile,
+                        onRenameDirectory = viewModel::renameDeviceDirectory,
+                        onDeleteDirectory = viewModel::deleteDeviceDirectory,
+                        onOpenFile = openEntryWithPermissions,
+                        onToggleFavorite = { viewModel.toggleFavorite(it) },
+                        onRenameFile = viewModel::renameDeviceEntry,
+                        onCopyFiles = viewModel::copyDeviceEntries,
+                        onMoveFiles = viewModel::moveDeviceEntries,
+                        onDeleteFiles = viewModel::deleteDeviceEntries,
+                        onShareFiles = ::shareEntries,
+                        onComputeSha256 = { entry -> viewModel.computeFileSha256(entry.id) },
+                        listPickerSubdirectories = viewModel::listPickerSubdirectories,
+                        onClose = { showDeviceDirectoryBrowser = false }
+                    )
                 }
             }
 
@@ -464,7 +539,16 @@ fun LibraryShell(
                                 currentTab = LibraryTab.FILES
                                 activeToolRoute = null
                             },
-                            onBack = { activeToolRoute = null }
+                            onBack = { activeToolRoute = null },
+                            permissionStatus = state.permissionStatus,
+                            scanState = state.deviceScanState,
+                            onRequestPermission = onRequestStoragePermission,
+                            onTriggerRescan = { viewModel.startDeviceScan(incremental = true) },
+                            onSelectCollection = { col ->
+                                requestedCollectionFilter = col
+                                currentTab = LibraryTab.FILES
+                                activeToolRoute = null
+                            }
                         )
                         FileToolRoute.LARGE_FILES -> LargeFilesScreen(
                             state = largeFilesState,
@@ -477,7 +561,11 @@ fun LibraryShell(
                             },
                             onMoveSelected = { ids, targetId -> viewModel.moveItems(ids, targetId) },
                             onDeleteSelected = { ids -> viewModel.deleteItems(ids) },
-                            onBack = { activeToolRoute = null }
+                            onBack = { activeToolRoute = null },
+                            onOpenScannedCandidate = { candidate ->
+                                activeToolRoute = null
+                                viewModel.openScannedCandidate(candidate)
+                            }
                         )
                         FileToolRoute.DUPLICATES -> DuplicatesScreen(
                             state = duplicatesState,
@@ -491,7 +579,11 @@ fun LibraryShell(
                                 openEntryWithPermissions(entry)
                             },
                             onDeleteSelectedCopies = { ids -> viewModel.deleteItems(ids) },
-                            onBack = { activeToolRoute = null }
+                            onBack = { activeToolRoute = null },
+                            onOpenScannedCandidate = { candidate ->
+                                activeToolRoute = null
+                                viewModel.openScannedCandidate(candidate)
+                            }
                         )
                         FileToolRoute.OLD_MEDIA -> OldMediaScreen(
                             state = oldMediaState,
@@ -504,7 +596,11 @@ fun LibraryShell(
                             },
                             onMoveSelected = { ids, targetId -> viewModel.moveItems(ids, targetId) },
                             onDeleteSelected = { ids -> viewModel.deleteItems(ids) },
-                            onBack = { activeToolRoute = null }
+                            onBack = { activeToolRoute = null },
+                            onOpenScannedCandidate = { candidate ->
+                                activeToolRoute = null
+                                viewModel.openScannedCandidate(candidate)
+                            }
                         )
                         FileToolRoute.RECYCLE_BIN -> RecycleBinScreen(
                             entries = state.recycleBin,

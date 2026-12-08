@@ -18,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.StoragePermissionHelper
 import com.example.model.MediaKind
 import com.example.model.ROOT_FOLDER_ID
 import com.example.ui.LibraryShell
@@ -76,6 +77,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val storageSettingsLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.refreshStoragePermissionStatus(wasExplicitRequest = true)
+    }
+
+    private val legacyStoragePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        viewModel.refreshStoragePermissionStatus(wasExplicitRequest = true)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -114,9 +127,33 @@ class MainActivity : ComponentActivity() {
                         if (kind == MediaKind.AUDIO) {
                             requestNotificationPermissionIfNeeded()
                         }
+                    },
+                    onRequestStoragePermission = {
+                        requestFullStoragePermission()
                     }
                 )
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshStoragePermissionStatus(wasExplicitRequest = false)
+    }
+
+    private fun requestFullStoragePermission() {
+        if (StoragePermissionHelper.hasFullStoragePermission(this)) {
+            viewModel.refreshStoragePermissionStatus()
+            return
+        }
+        if (StoragePermissionHelper.requiresAllFilesSettings()) {
+            try {
+                storageSettingsLauncher.launch(StoragePermissionHelper.buildPermissionSettingsIntent(this))
+            } catch (_: Exception) {
+                viewModel.showToast("Could not open Android storage permission settings.")
+            }
+        } else {
+            legacyStoragePermissionLauncher.launch(StoragePermissionHelper.legacyPermissions())
         }
     }
 

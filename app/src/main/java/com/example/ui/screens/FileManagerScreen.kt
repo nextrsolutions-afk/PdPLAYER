@@ -89,9 +89,12 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.LibraryState
+import com.example.model.DeviceCollectionFilter
+import com.example.model.DocumentSubType
 import com.example.model.FileCategory
 import com.example.model.FileEntry
 import com.example.model.FileLayoutMode
+import com.example.model.FileTypeRegistry
 import com.example.model.FileView
 import com.example.model.LibraryFolder
 import com.example.model.MediaFilter
@@ -99,11 +102,15 @@ import com.example.model.MediaItem
 import com.example.model.MediaSort
 import com.example.model.ROOT_FOLDER_ID
 import com.example.model.SavedPlaylist
+import com.example.model.SortDirection
+import com.example.model.SortField
 import com.example.model.StorageOverview
+import com.example.ui.DeviceFilesUiState
 import com.example.ui.components.AddToPlaylistDialog
 import com.example.ui.components.ConfirmDialog
 import com.example.ui.components.CreateTextFileDialog
 import com.example.ui.components.DetailsBottomSheet
+import com.example.ui.components.DeviceScanProgressBanner
 import com.example.ui.components.FileEntryDetailsSheet
 import com.example.ui.components.FileEntryGridTile
 import com.example.ui.components.FileEntryListTile
@@ -113,8 +120,10 @@ import com.example.ui.components.MediaGridCard
 import com.example.ui.components.MediaTile
 import com.example.ui.components.MediaTileAction
 import com.example.ui.components.MoveToFolderDialog
+import com.example.ui.components.StoragePermissionBannerCard
 import com.example.ui.components.TextPromptDialog
 import com.example.ui.theme.JetBrainsMonoFamily
+import java.io.File
 
 private sealed class FileTextDialog {
     data object NewFolder : FileTextDialog()
@@ -173,13 +182,25 @@ fun FileManagerScreen(
     onOpenRecycleBin: (() -> Unit)? = null,
     onOpenInstalledApps: (() -> Unit)? = null,
     onOpenSafFolder: ((Uri, String) -> Unit)? = null,
-    onLinkExternalFolder: (() -> Unit)? = null
+    onLinkExternalFolder: (() -> Unit)? = null,
+    deviceFilesState: DeviceFilesUiState? = null,
+    onDeviceQueryChanged: ((DeviceCollectionFilter, String, SortField, SortDirection, Boolean, Boolean) -> Unit)? = null,
+    onLoadMoreDeviceFiles: (() -> Unit)? = null,
+    onRequestStoragePermission: (() -> Unit)? = null,
+    onTriggerDeviceScan: (() -> Unit)? = null,
+    onCancelDeviceScan: (() -> Unit)? = null,
+    onOpenDeviceBrowser: ((String?) -> Unit)? = null,
+    requestedCollectionFilter: DeviceCollectionFilter? = null,
+    onClearRequestedCollection: () -> Unit = {}
 ) {
     var view by remember { mutableStateOf(FileView.ALL) }
     var sort by remember(state.preferences.defaultSort) { mutableStateOf(state.preferences.defaultSort) }
+    var deviceSortField by remember { mutableStateOf(SortField.DATE_MODIFIED) }
+    var deviceSortDirection by remember { mutableStateOf(SortDirection.DESC) }
     var layoutMode by remember(state.preferences.defaultLayout) { mutableStateOf(state.preferences.defaultLayout) }
     var mediaFilter by remember { mutableStateOf(MediaFilter.ALL) }
     var categoryFilter by remember { mutableStateOf<FileCategory?>(null) }
+    var deviceCollection by remember { mutableStateOf(DeviceCollectionFilter.ALL) }
     var showOverview by remember { mutableStateOf(false) }
     var folderId by remember { mutableStateOf<String?>(null) }
     var activePlaylistId by remember { mutableStateOf<String?>(null) }
@@ -203,7 +224,28 @@ fun FileManagerScreen(
             folderId = null
             activePlaylistId = null
             categoryFilter = requestedCategoryFilter
+            deviceCollection = when (requestedCategoryFilter) {
+                FileCategory.VIDEO -> DeviceCollectionFilter.VIDEOS
+                FileCategory.IMAGE -> DeviceCollectionFilter.IMAGES
+                FileCategory.AUDIO -> DeviceCollectionFilter.AUDIO
+                FileCategory.ARCHIVE -> DeviceCollectionFilter.ARCHIVES
+                FileCategory.APK -> DeviceCollectionFilter.APK
+                FileCategory.OTHER -> DeviceCollectionFilter.OTHER
+                FileCategory.DOCUMENT -> DeviceCollectionFilter.ALL
+            }
             onClearRequestedCategory()
+        }
+    }
+
+    LaunchedEffect(requestedCollectionFilter) {
+        if (requestedCollectionFilter != null) {
+            showOverview = false
+            view = FileView.ALL
+            folderId = null
+            activePlaylistId = null
+            categoryFilter = null
+            deviceCollection = requestedCollectionFilter
+            onClearRequestedCollection()
         }
     }
 
@@ -213,6 +255,42 @@ fun FileManagerScreen(
     val activeFolderId = if (foldersMode) (folderId ?: ROOT_FOLDER_ID) else folderId
     val activeFolder = activeFolderId?.let { id -> state.folders.find { it.id == id } }
     val activePlaylist = activePlaylistId?.let { pid -> state.playlists.find { it.id == pid } }
+
+    val deviceIndexActive = state.permissionStatus.isGranted && onDeviceQueryChanged != null && deviceFilesState != null
+    val effectiveCollection = remember(deviceCollection, categoryFilter) {
+        if (deviceCollection != DeviceCollectionFilter.ALL) deviceCollection
+        else when (categoryFilter) {
+            FileCategory.VIDEO -> DeviceCollectionFilter.VIDEOS
+            FileCategory.IMAGE -> DeviceCollectionFilter.IMAGES
+            FileCategory.AUDIO -> DeviceCollectionFilter.AUDIO
+            FileCategory.ARCHIVE -> DeviceCollectionFilter.ARCHIVES
+            FileCategory.APK -> DeviceCollectionFilter.APK
+            FileCategory.OTHER -> DeviceCollectionFilter.OTHER
+            FileCategory.DOCUMENT, null -> DeviceCollectionFilter.ALL
+        }
+    }
+
+    LaunchedEffect(
+        deviceIndexActive,
+        effectiveCollection,
+        categoryFilter,
+        query,
+        deviceSortField,
+        deviceSortDirection,
+        view,
+        mediaFilter
+    ) {
+        if (deviceIndexActive && !foldersMode && !playlistsMode) {
+            onDeviceQueryChanged?.invoke(
+                effectiveCollection,
+                query,
+                deviceSortField,
+                deviceSortDirection,
+                view == FileView.FAVORITES || mediaFilter == MediaFilter.FAVORITES,
+                view == FileView.RECENT || mediaFilter == MediaFilter.RECENT
+            )
+        }
+    }
 
     val inSelectionMode = selectionActive || selected.isNotEmpty()
 
@@ -230,6 +308,8 @@ fun FileManagerScreen(
         state.files,
         state.items,
         state.playlists,
+        deviceFilesState?.items,
+        deviceIndexActive,
         foldersMode,
         playlistsMode,
         folderId,
@@ -238,7 +318,8 @@ fun FileManagerScreen(
         query,
         sort,
         mediaFilter,
-        categoryFilter
+        categoryFilter,
+        effectiveCollection
     ) {
         val base = when {
             playlistsMode && activePlaylist != null -> {
@@ -252,7 +333,7 @@ fun FileManagerScreen(
             view == FileView.FAVORITES -> state.filesFor(favoritesOnly = true)
             else -> state.filesFor()
         }
-        val filtered = base.filter { entry ->
+        val filteredLocal = base.filter { entry ->
             val matchesQuery = query.isBlank() ||
                 entry.name.contains(query, ignoreCase = true) ||
                 (entry.title?.contains(query, ignoreCase = true) == true) ||
@@ -261,16 +342,41 @@ fun FileManagerScreen(
                 MediaFilter.ALL -> true
                 MediaFilter.FAVORITES -> entry.favorite
                 MediaFilter.RECENT -> entry.lastOpenedAt != null
-                MediaFilter.LOCAL -> !entry.isLinkedExternal
-                MediaFilter.EXTERNAL -> entry.isLinkedExternal
+                MediaFilter.LOCAL -> !entry.isLinkedExternal && !entry.isDeviceFile
+                MediaFilter.EXTERNAL -> entry.isLinkedExternal || entry.isDeviceFile
             }
             val matchesCategory = categoryFilter == null || entry.category == categoryFilter
-            matchesQuery && matchesMediaFilter && matchesCategory
+            val matchesCollection = when (effectiveCollection) {
+                DeviceCollectionFilter.ALL -> true
+                DeviceCollectionFilter.VIDEOS -> entry.category == FileCategory.VIDEO
+                DeviceCollectionFilter.IMAGES -> entry.category == FileCategory.IMAGE
+                DeviceCollectionFilter.AUDIO -> entry.category == FileCategory.AUDIO
+                DeviceCollectionFilter.PDF -> FileTypeRegistry.documentSubTypeOf(entry.name) == DocumentSubType.PDF
+                DeviceCollectionFilter.WORD -> FileTypeRegistry.documentSubTypeOf(entry.name) == DocumentSubType.WORD
+                DeviceCollectionFilter.EXCEL -> FileTypeRegistry.documentSubTypeOf(entry.name) == DocumentSubType.EXCEL
+                DeviceCollectionFilter.POWERPOINT -> FileTypeRegistry.documentSubTypeOf(entry.name) == DocumentSubType.POWERPOINT
+                DeviceCollectionFilter.TEXT -> FileTypeRegistry.documentSubTypeOf(entry.name) == DocumentSubType.TEXT
+                DeviceCollectionFilter.ARCHIVES -> entry.category == FileCategory.ARCHIVE
+                DeviceCollectionFilter.APK -> entry.category == FileCategory.APK
+                DeviceCollectionFilter.OTHER -> entry.category == FileCategory.OTHER
+                DeviceCollectionFilter.DOWNLOADS -> entry.isDownload
+                DeviceCollectionFilter.RECENT -> entry.modifiedAt >= System.currentTimeMillis() - 7L * 24L * 3600_000L
+                DeviceCollectionFilter.LARGE -> entry.sizeBytes >= 10L * 1024L * 1024L
+            }
+            matchesQuery && matchesMediaFilter && matchesCategory && matchesCollection
         }
-        when (sort) {
-            MediaSort.NAME -> filtered.sortedBy { (it.title ?: it.name).lowercase() }
-            MediaSort.ADDED -> filtered.sortedByDescending { it.addedAt }
-            MediaSort.SIZE -> filtered.sortedByDescending { it.sizeBytes }
+        val sortedLocal = when (sort) {
+            MediaSort.NAME -> filteredLocal.sortedBy { (it.title ?: it.name).lowercase() }
+            MediaSort.ADDED -> filteredLocal.sortedByDescending { it.addedAt }
+            MediaSort.SIZE -> filteredLocal.sortedByDescending { it.sizeBytes }
+        }
+        if (deviceIndexActive && !foldersMode && !playlistsMode && folderId == null && mediaFilter != MediaFilter.LOCAL) {
+            val deviceList = deviceFilesState!!.items.filter { entry ->
+                categoryFilter == null || entry.category == categoryFilter
+            }
+            (deviceList + sortedLocal).distinctBy { it.externalPath ?: it.id }
+        } else {
+            sortedLocal
         }
     }
 
@@ -326,9 +432,23 @@ fun FileManagerScreen(
                 val base = entry.name.substringBeforeLast('.', entry.name)
                 textDialog = FileTextDialog.RenameEntry(entry, base)
             }
-            FileTileAction.COPY -> transferRequest = FolderTransferRequest(setOf(entry.id), copyMode = true)
-            FileTileAction.MOVE -> transferRequest = FolderTransferRequest(setOf(entry.id), copyMode = false)
-            FileTileAction.DUPLICATE -> onDuplicateItem(entry.id)
+            FileTileAction.COPY -> {
+                if (entry.isDeviceFile && onOpenDeviceBrowser != null) {
+                    onOpenDeviceBrowser(File(entry.externalPath!!).parent)
+                } else {
+                    transferRequest = FolderTransferRequest(setOf(entry.id), copyMode = true)
+                }
+            }
+            FileTileAction.MOVE -> {
+                if (entry.isDeviceFile && onOpenDeviceBrowser != null) {
+                    onOpenDeviceBrowser(File(entry.externalPath!!).parent)
+                } else {
+                    transferRequest = FolderTransferRequest(setOf(entry.id), copyMode = false)
+                }
+            }
+            FileTileAction.DUPLICATE -> {
+                if (!entry.isDeviceFile) onDuplicateItem(entry.id)
+            }
             FileTileAction.COMPRESS_ZIP -> {
                 val base = entry.name.substringBeforeLast('.', entry.name)
                 textDialog = FileTextDialog.CompressZip(setOf(entry.id), "$base.zip")
@@ -337,7 +457,7 @@ fun FileManagerScreen(
             FileTileAction.DELETE -> {
                 if (playlistsMode && activePlaylist != null) {
                     onRemoveFromPlaylist(activePlaylist.id, entry.id)
-                } else if (!state.preferences.confirmBeforeDelete) {
+                } else if (!state.preferences.confirmBeforeDelete && !entry.isDeviceFile) {
                     onDeleteItems(setOf(entry.id))
                 } else {
                     confirmDialog = FileConfirmDialog.DeleteEntry(entry)
@@ -353,13 +473,21 @@ fun FileManagerScreen(
                 val base = item.name.substringBeforeLast('.', item.name)
                 textDialog = FileTextDialog.RenameEntry(entry, base)
             }
-            MediaTileAction.DUPLICATE -> onDuplicateItem(item.id)
-            MediaTileAction.MOVE -> transferRequest = FolderTransferRequest(setOf(item.id), copyMode = false)
+            MediaTileAction.DUPLICATE -> {
+                if (!entry.isDeviceFile) onDuplicateItem(item.id)
+            }
+            MediaTileAction.MOVE -> {
+                if (entry.isDeviceFile && onOpenDeviceBrowser != null) {
+                    onOpenDeviceBrowser(File(entry.externalPath!!).parent)
+                } else {
+                    transferRequest = FolderTransferRequest(setOf(item.id), copyMode = false)
+                }
+            }
             MediaTileAction.ADD_TO_PLAYLIST -> playlistTargetItemId = item.id
             MediaTileAction.DELETE -> {
                 if (playlistsMode && activePlaylist != null) {
                     onRemoveFromPlaylist(activePlaylist.id, item.id)
-                } else if (!state.preferences.confirmBeforeDelete) {
+                } else if (!state.preferences.confirmBeforeDelete && !entry.isDeviceFile) {
                     onDeleteItems(setOf(item.id))
                 } else {
                     confirmDialog = FileConfirmDialog.DeleteEntry(entry)
@@ -654,24 +782,57 @@ fun FileManagerScreen(
                         onDismissRequest = { sortMenuExpanded = false },
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                     ) {
-                        MediaSort.entries.forEach { option ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = option.label,
-                                        color = if (sort == option) {
-                                            MaterialTheme.colorScheme.primary
+                        if (deviceIndexActive) {
+                            SortField.entries.forEach { field ->
+                                val active = deviceSortField == field
+                                DropdownMenuItem(
+                                    text = {
+                                        val suffix = if (active) {
+                                            if (deviceSortDirection == SortDirection.ASC) " (Asc)" else " (Desc)"
+                                        } else ""
+                                        Text(
+                                            text = "${field.label}$suffix",
+                                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                                        )
+                                    },
+                                    onClick = {
+                                        val nextDir = if (active) {
+                                            if (deviceSortDirection == SortDirection.ASC) SortDirection.DESC else SortDirection.ASC
                                         } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        },
-                                        fontWeight = if (sort == option) FontWeight.SemiBold else FontWeight.Normal
-                                    )
-                                },
-                                onClick = {
-                                    sort = option
-                                    sortMenuExpanded = false
-                                }
-                            )
+                                            if (field == SortField.SIZE || field == SortField.DATE_MODIFIED) SortDirection.DESC else SortDirection.ASC
+                                        }
+                                        deviceSortField = field
+                                        deviceSortDirection = nextDir
+                                        sort = when (field) {
+                                            SortField.NAME, SortField.TYPE -> MediaSort.NAME
+                                            SortField.DATE_MODIFIED -> MediaSort.ADDED
+                                            SortField.SIZE -> MediaSort.SIZE
+                                        }
+                                        sortMenuExpanded = false
+                                    }
+                                )
+                            }
+                        } else {
+                            MediaSort.entries.forEach { option ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = option.label,
+                                            color = if (sort == option) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
+                                            fontWeight = if (sort == option) FontWeight.SemiBold else FontWeight.Normal
+                                        )
+                                    },
+                                    onClick = {
+                                        sort = option
+                                        sortMenuExpanded = false
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -720,6 +881,15 @@ fun FileManagerScreen(
                             loadThumbnail = effectiveEntryThumbLoader,
                             onSelectCategory = { cat ->
                                 categoryFilter = cat
+                                deviceCollection = when (cat) {
+                                    FileCategory.VIDEO -> DeviceCollectionFilter.VIDEOS
+                                    FileCategory.IMAGE -> DeviceCollectionFilter.IMAGES
+                                    FileCategory.AUDIO -> DeviceCollectionFilter.AUDIO
+                                    FileCategory.ARCHIVE -> DeviceCollectionFilter.ARCHIVES
+                                    FileCategory.APK -> DeviceCollectionFilter.APK
+                                    FileCategory.OTHER -> DeviceCollectionFilter.OTHER
+                                    FileCategory.DOCUMENT -> DeviceCollectionFilter.ALL
+                                }
                                 view = FileView.ALL
                                 folderId = null
                                 activePlaylistId = null
@@ -741,7 +911,19 @@ fun FileManagerScreen(
                             onLinkExternalFolder = { onLinkExternalFolder?.invoke() },
                             onOpenFile = { entry -> openEntry(entry) },
                             onToggleFavorite = onToggleFavorite,
-                            onFileAction = { entry, action -> handleEntryMenuAction(entry, action) }
+                            onFileAction = { entry, action -> handleEntryMenuAction(entry, action) },
+                            onRequestStoragePermission = onRequestStoragePermission,
+                            onTriggerDeviceScan = onTriggerDeviceScan,
+                            onCancelDeviceScan = onCancelDeviceScan,
+                            onSelectCollection = { collection ->
+                                categoryFilter = null
+                                deviceCollection = collection
+                                view = FileView.ALL
+                                folderId = null
+                                activePlaylistId = null
+                                showOverview = false
+                            },
+                            onOpenDeviceDirectory = onOpenDeviceBrowser
                         )
                     }
                 }
@@ -774,11 +956,32 @@ fun FileManagerScreen(
                             QuickToolsStrip(
                                 recycleBinCount = state.recycleBin.size,
                                 showNewNote = onCreateTextFile != null,
+                                showBrowseDevice = state.permissionStatus.isGranted && onOpenDeviceBrowser != null,
                                 onOpenOverview = { showOverview = true },
+                                onOpenDeviceBrowser = { onOpenDeviceBrowser?.invoke(null) },
                                 onOpenStorageDashboard = { onOpenStorageDashboard?.invoke() },
                                 onOpenRecycleBin = onOpenRecycleBin,
                                 onCreateNote = { showNewTextFileDialog = true }
                             )
+                        }
+                    }
+
+                    if (toolsEnabled && !foldersMode && folderId == null && !searching && view == FileView.ALL) {
+                        if (!state.permissionStatus.isGranted && onRequestStoragePermission != null) {
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                StoragePermissionBannerCard(
+                                    status = state.permissionStatus,
+                                    onRequestPermission = onRequestStoragePermission
+                                )
+                            }
+                        } else if (state.deviceScanState.isScanning && onTriggerDeviceScan != null) {
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                DeviceScanProgressBanner(
+                                    scanState = state.deviceScanState,
+                                    onCancel = { onCancelDeviceScan?.invoke() },
+                                    onRefresh = onTriggerDeviceScan
+                                )
+                            }
                         }
                     }
 
@@ -789,7 +992,17 @@ fun FileManagerScreen(
                                 onSelectFilter = { mediaFilter = it }
                             )
                         }
-                        if (toolsEnabled) {
+                        if (deviceIndexActive) {
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                DeviceCollectionChipRow(
+                                    selected = effectiveCollection,
+                                    onSelect = { col ->
+                                        deviceCollection = col
+                                        categoryFilter = null
+                                    }
+                                )
+                            }
+                        } else if (toolsEnabled) {
                             item(span = { GridItemSpan(maxLineSpan) }) {
                                 FileCategoryChipRow(
                                     selected = categoryFilter,
@@ -918,11 +1131,32 @@ fun FileManagerScreen(
                             QuickToolsStrip(
                                 recycleBinCount = state.recycleBin.size,
                                 showNewNote = onCreateTextFile != null,
+                                showBrowseDevice = state.permissionStatus.isGranted && onOpenDeviceBrowser != null,
                                 onOpenOverview = { showOverview = true },
+                                onOpenDeviceBrowser = { onOpenDeviceBrowser?.invoke(null) },
                                 onOpenStorageDashboard = { onOpenStorageDashboard?.invoke() },
                                 onOpenRecycleBin = onOpenRecycleBin,
                                 onCreateNote = { showNewTextFileDialog = true }
                             )
+                        }
+                    }
+
+                    if (toolsEnabled && !foldersMode && !playlistsMode && folderId == null && !searching && view == FileView.ALL) {
+                        if (!state.permissionStatus.isGranted && onRequestStoragePermission != null) {
+                            item {
+                                StoragePermissionBannerCard(
+                                    status = state.permissionStatus,
+                                    onRequestPermission = onRequestStoragePermission
+                                )
+                            }
+                        } else if (state.deviceScanState.isScanning && onTriggerDeviceScan != null) {
+                            item {
+                                DeviceScanProgressBanner(
+                                    scanState = state.deviceScanState,
+                                    onCancel = { onCancelDeviceScan?.invoke() },
+                                    onRefresh = onTriggerDeviceScan
+                                )
+                            }
                         }
                     }
 
@@ -933,7 +1167,17 @@ fun FileManagerScreen(
                                 onSelectFilter = { mediaFilter = it }
                             )
                         }
-                        if (toolsEnabled) {
+                        if (deviceIndexActive) {
+                            item {
+                                DeviceCollectionChipRow(
+                                    selected = effectiveCollection,
+                                    onSelect = { col ->
+                                        deviceCollection = col
+                                        categoryFilter = null
+                                    }
+                                )
+                            }
+                        } else if (toolsEnabled) {
                             item {
                                 FileCategoryChipRow(
                                     selected = categoryFilter,
@@ -1136,6 +1380,25 @@ fun FileManagerScreen(
                             )
                         }
                     }
+
+                    if (deviceIndexActive && !foldersMode && !playlistsMode && deviceFilesState?.hasMore == true && onLoadMoreDeviceFiles != null) {
+                        item {
+                            LaunchedEffect(deviceFilesState.items.size) {
+                                onLoadMoreDeviceFiles()
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Button(onClick = onLoadMoreDeviceFiles) {
+                                    val remaining = (deviceFilesState.totalCount - deviceFilesState.items.size).coerceAtLeast(0)
+                                    Text("Load more ($remaining remaining)")
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1229,11 +1492,13 @@ fun FileManagerScreen(
         is FileConfirmDialog.DeleteEntry -> {
             ConfirmDialog(
                 title = "Delete “${dlg.entry.name}”?",
-                message = if (dlg.entry.isLinkedExternal) {
-                    "This removes the link from PD PLAYER. The original file on your device is kept."
-                } else {
-                    "This moves the file to Recycle Bin where you can restore or permanently delete it."
+                message = when {
+                    dlg.entry.isDeviceFile -> "This permanently deletes the file from your device shared storage. This cannot be undone."
+                    dlg.entry.isLinkedExternal -> "This removes the link from PD PLAYER. The original file on your device is kept."
+                    else -> "This moves the file to Recycle Bin where you can restore or permanently delete it."
                 },
+                isDestructive = dlg.entry.isDeviceFile,
+                confirmLabel = if (dlg.entry.isDeviceFile) "Delete permanently" else "Delete",
                 onCancel = { confirmDialog = null },
                 onConfirm = {
                     confirmDialog = null
@@ -1243,9 +1508,15 @@ fun FileManagerScreen(
         }
         is FileConfirmDialog.DeleteSelected -> {
             val count = dlg.ids.size
+            val hasDeviceSelected = visibleEntries.any { it.id in dlg.ids && it.isDeviceFile }
             ConfirmDialog(
                 title = "Delete $count selected ${if (count == 1) "file" else "files"}?",
-                message = "Imported files will move to Recycle Bin.",
+                message = if (hasDeviceSelected) {
+                    "Selected device storage files will be permanently deleted, while imported library files move to Recycle Bin."
+                } else {
+                    "Imported files will move to Recycle Bin."
+                },
+                isDestructive = hasDeviceSelected,
                 onCancel = { confirmDialog = null },
                 onConfirm = {
                     confirmDialog = null
@@ -1306,7 +1577,8 @@ fun FileManagerScreen(
         if (mediaItem != null && onComputeSha256 == null) {
             DetailsBottomSheet(item = mediaItem, onDismiss = { detailsEntry = null })
         } else if (onComputeSha256 != null) {
-            val folderLabel = state.folderPath(entry.folderId).joinToString(" / ") { it.name }.ifEmpty { "Library" }
+            val folderLabel = entry.externalPath?.let { File(it).parent }
+                ?: state.folderPath(entry.folderId).joinToString(" / ") { it.name }.ifEmpty { "Library" }
             FileEntryDetailsSheet(
                 entry = entry,
                 folderPathLabel = folderLabel,
@@ -1323,7 +1595,9 @@ fun FileManagerScreen(
 private fun QuickToolsStrip(
     recycleBinCount: Int,
     showNewNote: Boolean,
+    showBrowseDevice: Boolean = false,
     onOpenOverview: () -> Unit,
+    onOpenDeviceBrowser: () -> Unit = {},
     onOpenStorageDashboard: () -> Unit,
     onOpenRecycleBin: (() -> Unit)?,
     onCreateNote: () -> Unit
@@ -1355,6 +1629,32 @@ private fun QuickToolsStrip(
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.primary
             )
+        }
+
+        if (showBrowseDevice) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(999.dp))
+                    .clickable(onClick = onOpenDeviceBrowser)
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                    .testTag("files_browse_device_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.FolderOpen,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = "Browse device folders",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
         }
 
         Row(
@@ -1431,6 +1731,33 @@ private fun QuickToolsStrip(
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun DeviceCollectionChipRow(
+    selected: DeviceCollectionFilter,
+    onSelect: (DeviceCollectionFilter) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        DeviceCollectionFilter.entries.forEach { col ->
+            FilterChip(
+                selected = selected == col,
+                onClick = {
+                    onSelect(if (selected == col && col != DeviceCollectionFilter.ALL) DeviceCollectionFilter.ALL else col)
+                },
+                label = { Text(col.label) },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    selectedLabelColor = MaterialTheme.colorScheme.primary
+                )
+            )
         }
     }
 }

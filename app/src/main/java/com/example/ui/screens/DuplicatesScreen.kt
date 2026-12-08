@@ -68,7 +68,8 @@ fun DuplicatesScreen(
     onCancelScan: () -> Unit,
     onOpenCandidate: (FileEntry) -> Unit,
     onDeleteSelectedCopies: (Set<String>) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenScannedCandidate: ((ScannedFileCandidate) -> Unit)? = null
 ) {
     BackHandler { onBack() }
 
@@ -280,7 +281,11 @@ fun DuplicatesScreen(
                                 },
                                 onOpen = {
                                     val entry = cand.libraryFileId?.let { fid -> libraryState.files.find { it.id == fid } }
-                                    if (entry != null) onOpenCandidate(entry)
+                                    if (entry != null) {
+                                        onOpenCandidate(entry)
+                                    } else {
+                                        onOpenScannedCandidate?.invoke(cand)
+                                    }
                                 }
                             )
                         }

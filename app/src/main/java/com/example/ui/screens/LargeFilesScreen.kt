@@ -79,7 +79,8 @@ fun LargeFilesScreen(
     onOpenCandidate: (FileEntry) -> Unit,
     onMoveSelected: (Set<String>, String) -> Unit,
     onDeleteSelected: (Set<String>) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenScannedCandidate: ((ScannedFileCandidate) -> Unit)? = null
 ) {
     BackHandler { onBack() }
 
@@ -101,6 +102,9 @@ fun LargeFilesScreen(
         sortedResults.filter { it.id in selectedIds && it.libraryFileId != null }
             .mapNotNull { it.libraryFileId }
             .toSet()
+    }
+    val movableLibraryIds = remember(manageableSelectedIds) {
+        manageableSelectedIds.filterNot { it.startsWith("dev_") }.toSet()
     }
 
     Column(
@@ -130,8 +134,10 @@ fun LargeFilesScreen(
                 )
             }
             if (manageableSelectedIds.isNotEmpty()) {
-                IconButton(onClick = { showMoveDialog = true }) {
-                    Icon(Icons.Filled.DriveFileMove, contentDescription = "Move selected")
+                if (movableLibraryIds.isNotEmpty()) {
+                    IconButton(onClick = { showMoveDialog = true }) {
+                        Icon(Icons.Filled.DriveFileMove, contentDescription = "Move selected")
+                    }
                 }
                 IconButton(onClick = { showDeleteConfirm = true }) {
                     Icon(Icons.Filled.Delete, contentDescription = "Delete selected", tint = MaterialTheme.colorScheme.error)
@@ -221,7 +227,11 @@ fun LargeFilesScreen(
                             },
                             onOpen = {
                                 val entry = cand.libraryFileId?.let { fid -> libraryState.files.find { it.id == fid } }
-                                if (entry != null) onOpenCandidate(entry)
+                                if (entry != null) {
+                                    onOpenCandidate(entry)
+                                } else {
+                                    onOpenScannedCandidate?.invoke(cand)
+                                }
                             }
                         )
                     }
@@ -230,14 +240,14 @@ fun LargeFilesScreen(
         }
     }
 
-    if (showMoveDialog) {
+    if (showMoveDialog && movableLibraryIds.isNotEmpty()) {
         MoveToFolderDialog(
             folders = libraryState.folders,
             folderPathProvider = { libraryState.folderPath(it) },
             onCancel = { showMoveDialog = false },
             onSelect = { folderId ->
                 showMoveDialog = false
-                onMoveSelected(manageableSelectedIds, folderId)
+                onMoveSelected(movableLibraryIds, folderId)
                 selectedIds = emptySet()
             }
         )

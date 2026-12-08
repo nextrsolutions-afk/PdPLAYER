@@ -44,10 +44,26 @@ object FileTypeRegistry {
     val ARCHIVE_IN_APP = setOf("zip")
     val ARCHIVE_ALL = ARCHIVE_IN_APP + setOf("rar", "7z", "tar", "gz")
 
+    val WORD_EXTENSIONS = setOf("doc", "docx", "rtf", "odt")
+    val EXCEL_EXTENSIONS = setOf("xls", "xlsx", "ods", "csv")
+    val POWERPOINT_EXTENSIONS = setOf("ppt", "pptx", "odp")
+
     fun extensionOf(name: String): String {
         val dot = name.lastIndexOf('.')
         if (dot < 0 || dot == name.length - 1) return ""
         return name.substring(dot + 1).lowercase(Locale.ROOT)
+    }
+
+    fun documentSubTypeOf(name: String): DocumentSubType {
+        val ext = extensionOf(name)
+        return when {
+            ext == "pdf" -> DocumentSubType.PDF
+            ext in WORD_EXTENSIONS -> DocumentSubType.WORD
+            ext in EXCEL_EXTENSIONS -> DocumentSubType.EXCEL
+            ext in POWERPOINT_EXTENSIONS -> DocumentSubType.POWERPOINT
+            ext in TEXT_EXTENSIONS -> DocumentSubType.TEXT
+            else -> DocumentSubType.OTHER
+        }
     }
 
     fun classify(name: String, hintedMime: String? = null): FileTypeInfo {
@@ -149,10 +165,15 @@ data class FileEntry(
     val artist: String? = null,
     val album: String? = null,
     val videoWidth: Int = 0,
-    val videoHeight: Int = 0
+    val videoHeight: Int = 0,
+    val externalPath: String? = null,
+    val isDownload: Boolean = false
 ) {
     val isLinkedExternal: Boolean
         get() = !externalUri.isNullOrBlank()
+
+    val isDeviceFile: Boolean
+        get() = !externalPath.isNullOrBlank()
 
     val mediaKindOrNull: MediaKind?
         get() = when (category) {
@@ -183,7 +204,8 @@ data class FileEntry(
             album = album,
             mimeType = mimeType,
             videoWidth = videoWidth,
-            videoHeight = videoHeight
+            videoHeight = videoHeight,
+            externalPath = externalPath
         )
     }
 
@@ -213,7 +235,8 @@ data class FileEntry(
                 artist = item.artist,
                 album = item.album,
                 videoWidth = item.videoWidth,
-                videoHeight = item.videoHeight
+                videoHeight = item.videoHeight,
+                externalPath = item.externalPath
             )
         }
     }
@@ -256,6 +279,80 @@ data class PersistedLibraryPayloadV2(
     val recycleBin: List<RecycleBinEntry> = emptyList(),
     val hashCache: Map<String, CachedFileHash> = emptyMap(),
     val duplicateHistory: List<DuplicateScanHistoryEntry> = emptyList()
+)
+
+@Serializable
+enum class DocumentSubType(val label: String) {
+    PDF("PDF"),
+    WORD("Word"),
+    EXCEL("Excel"),
+    POWERPOINT("PowerPoint"),
+    TEXT("Text"),
+    OTHER("Other docs")
+}
+
+enum class DeviceCollectionFilter(val label: String) {
+    ALL("All"),
+    VIDEOS("Videos"),
+    IMAGES("Images"),
+    AUDIO("Audio"),
+    PDF("PDF"),
+    WORD("Word"),
+    EXCEL("Excel"),
+    POWERPOINT("PowerPoint"),
+    TEXT("Text"),
+    ARCHIVES("Archives"),
+    APK("APK"),
+    OTHER("Other"),
+    DOWNLOADS("Downloads"),
+    RECENT("Recent"),
+    LARGE("Large files")
+}
+
+data class StoragePermissionStatus(
+    val isGranted: Boolean = false,
+    val requiresAllFilesSettings: Boolean = false,
+    val shouldShowRationale: Boolean = false,
+    val statusLabel: String = "Permission required",
+    val explanation: String = ""
+)
+
+data class DeviceScanState(
+    val isScanning: Boolean = false,
+    val scannedFiles: Int = 0,
+    val scannedDirectories: Int = 0,
+    val currentDirectory: String = "",
+    val lastScanAt: Long? = null,
+    val totalIndexedFiles: Int = 0,
+    val totalIndexedBytes: Long = 0L,
+    val error: String? = null
+)
+
+data class DeviceDirectoryNode(
+    val path: String,
+    val name: String,
+    val childFileCount: Int,
+    val childDirCount: Int,
+    val modifiedAt: Long,
+    val isProtected: Boolean = false,
+    val isReadable: Boolean = true
+)
+
+data class DocumentSubtypeStat(
+    val subtype: DocumentSubType,
+    val fileCount: Int,
+    val totalBytes: Long
+)
+
+data class DeviceStorageIndexStats(
+    val totalFiles: Int = 0,
+    val totalBytes: Long = 0L,
+    val downloadsCount: Int = 0,
+    val downloadsBytes: Long = 0L,
+    val recentCount: Int = 0,
+    val largeCount: Int = 0,
+    val categoryTotals: Map<FileCategory, Pair<Int, Long>> = emptyMap(),
+    val documentSubtypes: List<DocumentSubtypeStat> = emptyList()
 )
 
 enum class SortField(val label: String) {
@@ -324,13 +421,21 @@ data class StorageOverview(
     val categories: List<CategoryBreakdown>,
     val volumes: List<StorageVolumeSummary>,
     val scannedFileCount: Int,
-    val linkedUnreadableCount: Int
+    val linkedUnreadableCount: Int,
+    val deviceIndexedFiles: Int = 0,
+    val deviceIndexedBytes: Long = 0L,
+    val downloadsCount: Int = 0,
+    val downloadsBytes: Long = 0L,
+    val documentSubtypes: List<DocumentSubtypeStat> = emptyList(),
+    val recentFiles: List<FileEntry> = emptyList(),
+    val largestFiles: List<FileEntry> = emptyList(),
+    val hasAllFilesPermission: Boolean = false
 ) {
     val totalAccessibleBytes: Long
-        get() = appPrivateBytes + linkedAccessibleBytes + recycleBinBytes
+        get() = appPrivateBytes + linkedAccessibleBytes + recycleBinBytes + deviceIndexedBytes
 
     val osAndOtherAppsBytes: Long
-        get() = (deviceUsedBytes - appPrivateBytes - recycleBinBytes).coerceAtLeast(0L)
+        get() = (deviceUsedBytes - appPrivateBytes - recycleBinBytes - deviceIndexedBytes).coerceAtLeast(0L)
 }
 
 data class ScannedFileCandidate(

@@ -69,7 +69,8 @@ fun OldMediaScreen(
     onOpenCandidate: (FileEntry) -> Unit,
     onMoveSelected: (Set<String>, String) -> Unit,
     onDeleteSelected: (Set<String>) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenScannedCandidate: ((ScannedFileCandidate) -> Unit)? = null
 ) {
     BackHandler { onBack() }
 
@@ -91,6 +92,9 @@ fun OldMediaScreen(
         sortedResults.filter { it.id in selectedIds && it.libraryFileId != null }
             .mapNotNull { it.libraryFileId }
             .toSet()
+    }
+    val movableLibraryIds = remember(manageableIds) {
+        manageableIds.filterNot { it.startsWith("dev_") }.toSet()
     }
 
     Column(
@@ -120,8 +124,10 @@ fun OldMediaScreen(
                 )
             }
             if (manageableIds.isNotEmpty()) {
-                IconButton(onClick = { showMoveDialog = true }) {
-                    Icon(Icons.Filled.DriveFileMove, contentDescription = "Move selected")
+                if (movableLibraryIds.isNotEmpty()) {
+                    IconButton(onClick = { showMoveDialog = true }) {
+                        Icon(Icons.Filled.DriveFileMove, contentDescription = "Move selected")
+                    }
                 }
                 IconButton(onClick = { showDeleteConfirm = true }) {
                     Icon(Icons.Filled.Delete, contentDescription = "Delete selected", tint = MaterialTheme.colorScheme.error)
@@ -208,7 +214,11 @@ fun OldMediaScreen(
                             },
                             onOpen = {
                                 val entry = cand.libraryFileId?.let { fid -> libraryState.files.find { it.id == fid } }
-                                if (entry != null) onOpenCandidate(entry)
+                                if (entry != null) {
+                                    onOpenCandidate(entry)
+                                } else {
+                                    onOpenScannedCandidate?.invoke(cand)
+                                }
                             }
                         )
                     }
@@ -217,14 +227,14 @@ fun OldMediaScreen(
         }
     }
 
-    if (showMoveDialog) {
+    if (showMoveDialog && movableLibraryIds.isNotEmpty()) {
         MoveToFolderDialog(
             folders = libraryState.folders,
             folderPathProvider = { libraryState.folderPath(it) },
             onCancel = { showMoveDialog = false },
             onSelect = { folderId ->
                 showMoveDialog = false
-                onMoveSelected(manageableIds, folderId)
+                onMoveSelected(movableLibraryIds, folderId)
                 selectedIds = emptySet()
             }
         )

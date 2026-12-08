@@ -8,6 +8,10 @@ import androidx.documentfile.provider.DocumentFile
 import com.example.model.ArchiveConflictStrategy
 import com.example.model.ArchiveProgress
 import com.example.model.CachedFileHash
+import com.example.model.DeviceCollectionFilter
+import com.example.model.DeviceDirectoryNode
+import com.example.model.DeviceScanState
+import com.example.model.DeviceStorageIndexStats
 import com.example.model.DuplicateScanHistoryEntry
 import com.example.model.FileCategory
 import com.example.model.FileEntry
@@ -27,6 +31,9 @@ import com.example.model.RecycleBinEntry
 import com.example.model.SafDocumentNode
 import com.example.model.SavedPlaylist
 import com.example.model.ScannedFileCandidate
+import com.example.model.SortDirection
+import com.example.model.SortField
+import com.example.model.StoragePermissionStatus
 import com.example.model.SubtitlePosition
 import com.example.model.SubtitleSize
 import com.example.model.SubtitleStyle
@@ -63,7 +70,12 @@ data class LibraryState(
     val duplicateHistory: List<DuplicateScanHistoryEntry> = emptyList(),
     val themeMode: ThemeMode = ThemeMode.DARK,
     val preferences: UserPreferences = UserPreferences(),
-    val cacheBytes: Long = 0L
+    val cacheBytes: Long = 0L,
+    val permissionStatus: StoragePermissionStatus = StoragePermissionStatus(),
+    val deviceScanState: DeviceScanState = DeviceScanState(),
+    val deviceStats: DeviceStorageIndexStats = DeviceStorageIndexStats(),
+    val deviceMediaItems: List<MediaItem> = emptyList(),
+    val deviceStorageRoots: List<String> = emptyList()
 ) {
     val totalStorageBytes: Long
         get() = if (files.isNotEmpty()) {
@@ -79,7 +91,9 @@ data class LibraryState(
         get() = itemsFor(recentOnly = true)
 
     val recentlyAdded: List<MediaItem>
-        get() = items.sortedByDescending { it.addedAt }
+        get() = (items + deviceMediaItems)
+            .distinctBy { it.externalPath ?: it.id }
+            .sortedByDescending { it.addedAt }
 
     val recentlyAddedFiles: List<FileEntry>
         get() = files.sortedByDescending { it.addedAt }
@@ -142,7 +156,12 @@ data class LibraryState(
         favoritesOnly: Boolean = false,
         recentOnly: Boolean = false
     ): List<MediaItem> {
-        val filtered = items.filter { item ->
+        val pool = if (folderId == null && deviceMediaItems.isNotEmpty()) {
+            (items + deviceMediaItems).distinctBy { it.externalPath ?: it.id }
+        } else {
+            items
+        }
+        val filtered = pool.filter { item ->
             if (kind != null && item.kind != kind) return@filter false
             if (folderId != null && item.folderId != folderId) return@filter false
             if (favoritesOnly && !item.favorite) return@filter false
@@ -157,7 +176,10 @@ data class LibraryState(
     }
 }
 
-class LibraryRepository(private val context: Context) {
+class LibraryRepository(
+    private val context: Context,
+    rootsProvider: (() -> List<File>)? = null
+) {
 
     val storage = MediaStorage(context)
     val thumbnailCache = MediaThumbnailCache(context)
@@ -166,9 +188,16 @@ class LibraryRepository(private val context: Context) {
     val duplicateDetector = DuplicateDetector(storage)
     val installedAppsRepo = InstalledAppsRepository(context)
     val archiveManager = ArchiveManager(context)
+    val deviceIndex = DeviceFileIndex(context)
+    val deviceScanner = DeviceStorageScanner(
+        context = context,
+        index = deviceIndex,
+        rootsProvider = rootsProvider ?: { DeviceStorageScanner.defaultStorageRoots(context) }
+    )
 
     private val sourceProviders: List<MediaSourceProvider> = listOf(
         LocalMediaSourceProvider(storage),
+        DeviceMediaSourceProvider(storage),
         SafMediaSourceProvider(storage)
     )
 
@@ -196,6 +225,10 @@ class LibraryRepository(private val context: Context) {
     fun resolveFileUri(entry: FileEntry): Uri? = storage.uriForEntry(entry)
 
     fun resolveLocalFile(entry: FileEntry): File? = storage.resolveLocalFile(entry)
+
+    fun findFileEntryById(id: String): FileEntry? {
+        return _state.value.files.find { it.id == id } ?: deviceIndex.queryById(id)
+    }
 
     suspend fun initialize() {
         mutex.withLock {
@@ -241,6 +274,7 @@ class LibraryRepository(private val context: Context) {
     }
 
     suspend fun clearPlaybackHistory() = withContext(Dispatchers.IO) {
+        deviceIndex.clearPlaybackMeta()
         mutex.withLock {
             val current = _state.value
             val clearedItems = current.items.map { item ->
@@ -249,9 +283,288 @@ class LibraryRepository(private val context: Context) {
             val clearedFiles = current.files.map { entry ->
                 entry.copy(lastOpenedAt = null, resumeMs = 0L)
             }
-            val updated = current.copy(items = clearedItems, files = clearedFiles)
+            val refreshedDeviceMedia = if (current.permissionStatus.isGranted) {
+                deviceIndex.queryMediaItems()
+            } else {
+                emptyList()
+            }
+            val updated = current.copy(
+                items = clearedItems,
+                files = clearedFiles,
+                deviceMediaItems = refreshedDeviceMedia
+            )
             savePayload(updated)
             _state.value = updated
+        }
+    }
+
+    suspend fun refreshStoragePermissionStatus(wasExplicitRequest: Boolean = false): StoragePermissionStatus =
+        withContext(Dispatchers.IO) {
+            if (wasExplicitRequest) {
+                prefs.edit().putBoolean(PREF_PERM_REQUESTED_BEFORE, true).apply()
+            }
+            val wasGrantedBefore = prefs.getBoolean(PREF_PERM_GRANTED_BEFORE, false)
+            val wasRequestedBefore = prefs.getBoolean(PREF_PERM_REQUESTED_BEFORE, false)
+            val status = StoragePermissionHelper.getPermissionStatus(
+                context = context,
+                wasPreviouslyGranted = wasGrantedBefore,
+                wasPreviouslyRequested = wasRequestedBefore
+            )
+            if (status.isGranted) {
+                prefs.edit().putBoolean(PREF_PERM_GRANTED_BEFORE, true).apply()
+            } else if (wasGrantedBefore) {
+                // Permission was revoked by user in system settings; clear external index cache safely
+                deviceIndex.clearAllFiles()
+            }
+
+            val roots = if (status.isGranted) deviceScanner.availableRoots().map { it.absolutePath } else emptyList()
+            val stats = if (status.isGranted) deviceIndex.queryStats() else DeviceStorageIndexStats()
+            val media = if (status.isGranted) deviceIndex.queryMediaItems() else emptyList()
+
+            mutex.withLock {
+                val cur = _state.value
+                _state.value = cur.copy(
+                    permissionStatus = status,
+                    deviceStorageRoots = roots,
+                    deviceStats = stats,
+                    deviceMediaItems = media,
+                    deviceScanState = if (status.isGranted) {
+                        cur.deviceScanState.copy(
+                            totalIndexedFiles = stats.totalFiles,
+                            totalIndexedBytes = stats.totalBytes,
+                            error = null
+                        )
+                    } else {
+                        DeviceScanState()
+                    }
+                )
+            }
+            status
+        }
+
+    suspend fun scanDeviceStorage(incremental: Boolean = true): DeviceStorageIndexStats = withContext(Dispatchers.IO) {
+        val status = refreshStoragePermissionStatus()
+        if (!status.isGranted) {
+            return@withContext DeviceStorageIndexStats()
+        }
+        mutex.withLock {
+            val cur = _state.value
+            _state.value = cur.copy(
+                deviceScanState = cur.deviceScanState.copy(isScanning = true, error = null)
+            )
+        }
+        try {
+            val stats = deviceScanner.scanAll(incremental = incremental) { progress ->
+                val cur = _state.value
+                _state.value = cur.copy(deviceScanState = progress)
+            }
+            val media = deviceIndex.queryMediaItems()
+            val roots = deviceScanner.availableRoots().map { it.absolutePath }
+            mutex.withLock {
+                val cur = _state.value
+                _state.value = cur.copy(
+                    deviceStats = stats,
+                    deviceMediaItems = media,
+                    deviceStorageRoots = roots,
+                    deviceScanState = cur.deviceScanState.copy(
+                        isScanning = false,
+                        totalIndexedFiles = stats.totalFiles,
+                        totalIndexedBytes = stats.totalBytes,
+                        lastScanAt = System.currentTimeMillis(),
+                        error = null
+                    )
+                )
+            }
+            stats
+        } catch (ce: CancellationException) {
+            val stats = deviceIndex.queryStats()
+            mutex.withLock {
+                val cur = _state.value
+                _state.value = cur.copy(
+                    deviceStats = stats,
+                    deviceMediaItems = deviceIndex.queryMediaItems(),
+                    deviceScanState = cur.deviceScanState.copy(
+                        isScanning = false,
+                        totalIndexedFiles = stats.totalFiles,
+                        totalIndexedBytes = stats.totalBytes
+                    )
+                )
+            }
+            throw ce
+        } catch (e: Exception) {
+            mutex.withLock {
+                val cur = _state.value
+                _state.value = cur.copy(
+                    deviceScanState = cur.deviceScanState.copy(
+                        isScanning = false,
+                        error = e.message ?: "Device storage scan failed."
+                    )
+                )
+            }
+            throw e
+        }
+    }
+
+    suspend fun queryDeviceFilesPage(
+        collection: DeviceCollectionFilter = DeviceCollectionFilter.ALL,
+        folderPath: String? = null,
+        query: String = "",
+        sortField: SortField = SortField.NAME,
+        sortDirection: SortDirection = SortDirection.ASC,
+        favoritesOnly: Boolean = false,
+        openedRecentOnly: Boolean = false,
+        limit: Int = DeviceFileIndex.DEFAULT_PAGE_SIZE,
+        offset: Int = 0
+    ): Pair<List<FileEntry>, Int> = withContext(Dispatchers.IO) {
+        if (!_state.value.permissionStatus.isGranted) return@withContext emptyList<FileEntry>() to 0
+        val items = deviceIndex.queryPaged(
+            collection = collection,
+            folderPath = folderPath,
+            query = query,
+            sortField = sortField,
+            sortDirection = sortDirection,
+            favoritesOnly = favoritesOnly,
+            openedRecentOnly = openedRecentOnly,
+            limit = limit,
+            offset = offset
+        )
+        val total = deviceIndex.countMatching(
+            collection = collection,
+            folderPath = folderPath,
+            query = query,
+            favoritesOnly = favoritesOnly,
+            openedRecentOnly = openedRecentOnly
+        )
+        items to total
+    }
+
+    suspend fun browseDeviceDirectory(path: String?, showHidden: Boolean = false): DirectoryListingResult =
+        withContext(Dispatchers.IO) {
+            val roots = deviceScanner.availableRoots()
+            val targetDir = path?.let { File(it) } ?: roots.firstOrNull()
+                ?: return@withContext DirectoryListingResult(
+                    currentPath = "",
+                    isProtectedBlocked = true,
+                    protectedReason = "No shared storage volume is currently readable."
+                )
+            deviceScanner.listDirectory(targetDir, showHidden = showHidden)
+        }
+
+    suspend fun createDeviceFolder(parentPath: String, name: String): DeviceDirectoryNode =
+        withContext(Dispatchers.IO) {
+            val dir = storage.createDeviceDirectory(File(parentPath), name)
+            DeviceDirectoryNode(
+                path = dir.absolutePath,
+                name = dir.name,
+                childFileCount = 0,
+                childDirCount = 0,
+                modifiedAt = dir.lastModified(),
+                isProtected = false,
+                isReadable = true
+            )
+        }
+
+    suspend fun createDeviceTextFile(parentPath: String, fileName: String, content: String): FileEntry =
+        withContext(Dispatchers.IO) {
+            val created = storage.createDeviceTextFile(File(parentPath), fileName, content)
+            val isDl = DeviceStorageScanner.isDownloadsPath(parentPath)
+            val entry = deviceIndex.insertSingleFile(created, isDownload = isDl)
+            refreshDeviceStatsInState()
+            entry
+        }
+
+    suspend fun renameDeviceEntry(entry: FileEntry, newName: String): FileEntry = withContext(Dispatchers.IO) {
+        val oldPath = entry.externalPath ?: throw IllegalArgumentException("File path missing.")
+        val renamed = storage.renameDeviceFile(File(oldPath), newName)
+        val isDl = DeviceStorageScanner.isDownloadsPath(renamed.parentFile?.absolutePath ?: "")
+        deviceIndex.renameOrMovePath(oldPath, renamed, isDownload = isDl)
+        thumbnailCache.invalidate(entry.id)
+        thumbnailLoader.evict(entry.id)
+        refreshDeviceStatsInState()
+        deviceIndex.queryByPath(renamed.absolutePath) ?: entry.copy(
+            id = DeviceFileIndex.deterministicIdForPath(renamed.absolutePath),
+            name = renamed.name,
+            externalPath = renamed.absolutePath
+        )
+    }
+
+    suspend fun renameDeviceDirectory(dirPath: String, newName: String): File = withContext(Dispatchers.IO) {
+        val dir = File(dirPath)
+        val renamed = storage.renameDeviceFile(dir, newName)
+        deviceIndex.deleteUnderDirectory(dirPath)
+        refreshDeviceStatsInState()
+        renamed
+    }
+
+    suspend fun copyDeviceEntries(entries: List<FileEntry>, targetDirPath: String): Int = withContext(Dispatchers.IO) {
+        val destDir = File(targetDirPath)
+        val isDl = DeviceStorageScanner.isDownloadsPath(targetDirPath)
+        var count = 0
+        for (entry in entries) {
+            val path = entry.externalPath ?: continue
+            val copied = storage.copyDeviceFile(File(path), destDir)
+            deviceIndex.insertSingleFile(copied, isDownload = isDl)
+            count++
+        }
+        if (count > 0) refreshDeviceStatsInState()
+        count
+    }
+
+    suspend fun moveDeviceEntries(entries: List<FileEntry>, targetDirPath: String): Int = withContext(Dispatchers.IO) {
+        val destDir = File(targetDirPath)
+        val isDl = DeviceStorageScanner.isDownloadsPath(targetDirPath)
+        var count = 0
+        for (entry in entries) {
+            val oldPath = entry.externalPath ?: continue
+            val moved = storage.moveDeviceFile(File(oldPath), destDir)
+            deviceIndex.renameOrMovePath(oldPath, moved, isDownload = isDl)
+            thumbnailCache.invalidate(entry.id)
+            thumbnailLoader.evict(entry.id)
+            count++
+        }
+        if (count > 0) refreshDeviceStatsInState()
+        count
+    }
+
+    suspend fun deleteDeviceEntries(entries: List<FileEntry>): Int = withContext(Dispatchers.IO) {
+        val deletedPaths = mutableListOf<String>()
+        for (entry in entries) {
+            val path = entry.externalPath ?: continue
+            if (storage.deleteDeviceFile(File(path))) {
+                deletedPaths.add(path)
+                thumbnailCache.invalidate(entry.id)
+                thumbnailLoader.evict(entry.id)
+            }
+        }
+        if (deletedPaths.isNotEmpty()) {
+            deviceIndex.deleteByPaths(deletedPaths)
+            refreshDeviceStatsInState()
+        }
+        deletedPaths.size
+    }
+
+    suspend fun deleteDeviceDirectory(dirPath: String): Boolean = withContext(Dispatchers.IO) {
+        val deleted = storage.deleteDeviceFile(File(dirPath))
+        if (deleted) {
+            deviceIndex.deleteUnderDirectory(dirPath)
+            refreshDeviceStatsInState()
+        }
+        deleted
+    }
+
+    private suspend fun refreshDeviceStatsInState() {
+        val stats = deviceIndex.queryStats()
+        val media = deviceIndex.queryMediaItems()
+        mutex.withLock {
+            val cur = _state.value
+            _state.value = cur.copy(
+                deviceStats = stats,
+                deviceMediaItems = media,
+                deviceScanState = cur.deviceScanState.copy(
+                    totalIndexedFiles = stats.totalFiles,
+                    totalIndexedBytes = stats.totalBytes
+                )
+            )
         }
     }
 
@@ -642,8 +955,22 @@ class LibraryRepository(private val context: Context) {
     }
 
     suspend fun toggleFavorite(id: String) = withContext(Dispatchers.IO) {
+        val devEntry = deviceIndex.queryById(id)
+        if (devEntry?.externalPath != null) {
+            val nextFav = deviceIndex.toggleFavoriteByPath(devEntry.externalPath)
+            mutex.withLock {
+                val cur = _state.value
+                _state.value = cur.copy(
+                    deviceMediaItems = cur.deviceMediaItems.map {
+                        if (it.id == id) it.copy(favorite = nextFav) else it
+                    }
+                )
+            }
+        }
         mutex.withLock {
             val current = _state.value
+            val hasLocal = current.items.any { it.id == id } || current.files.any { it.id == id }
+            if (!hasLocal) return@withLock
             val updatedItems = current.items.map {
                 if (it.id == id) it.copy(favorite = !it.favorite) else it
             }
@@ -657,9 +984,28 @@ class LibraryRepository(private val context: Context) {
     }
 
     suspend fun recordOpened(id: String, durationMs: Long = 0L) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val devEntry = deviceIndex.queryById(id)
+        if (devEntry?.externalPath != null) {
+            deviceIndex.recordOpenedByPath(devEntry.externalPath, now)
+            mutex.withLock {
+                val cur = _state.value
+                _state.value = cur.copy(
+                    deviceMediaItems = cur.deviceMediaItems.map {
+                        if (it.id == id) {
+                            it.copy(
+                                lastPlayedAt = now,
+                                durationMs = if (durationMs > 0L) durationMs else it.durationMs
+                            )
+                        } else it
+                    }
+                )
+            }
+        }
         mutex.withLock {
             val current = _state.value
-            val now = System.currentTimeMillis()
+            val hasLocal = current.items.any { it.id == id } || current.files.any { it.id == id }
+            if (!hasLocal) return@withLock
             val updatedItems = current.items.map {
                 if (it.id == id) {
                     it.copy(
@@ -691,12 +1037,26 @@ class LibraryRepository(private val context: Context) {
         positionMs: Long,
         force: Boolean = false
     ) = withContext(Dispatchers.IO) {
+        val clamped = positionMs.coerceAtLeast(0L)
+        val devEntry = deviceIndex.queryById(id)
+        if (devEntry?.externalPath != null) {
+            if (devEntry.resumeMs != clamped && (force || clamped <= 0L || abs(devEntry.resumeMs - clamped) >= 1000L)) {
+                deviceIndex.saveResumeByPath(devEntry.externalPath, clamped)
+                mutex.withLock {
+                    val cur = _state.value
+                    _state.value = cur.copy(
+                        deviceMediaItems = cur.deviceMediaItems.map {
+                            if (it.id == id) it.copy(resumeMs = clamped) else it
+                        }
+                    )
+                }
+            }
+        }
         mutex.withLock {
             val current = _state.value
-            val clamped = positionMs.coerceAtLeast(0L)
-            val existing = current.items.find { it.id == id } ?: return@withContext
-            if (existing.resumeMs == clamped) return@withContext
-            if (!force && clamped > 0L && abs(existing.resumeMs - clamped) < 1000L) return@withContext
+            val existing = current.items.find { it.id == id } ?: return@withLock
+            if (existing.resumeMs == clamped) return@withLock
+            if (!force && clamped > 0L && abs(existing.resumeMs - clamped) < 1000L) return@withLock
             val updatedItems = current.items.map {
                 if (it.id == id) it.copy(resumeMs = clamped) else it
             }
@@ -710,8 +1070,13 @@ class LibraryRepository(private val context: Context) {
     }
 
     suspend fun savePdfReadingState(id: String, page: Int, bookmarks: List<Int>) = withContext(Dispatchers.IO) {
+        val devEntry = deviceIndex.queryById(id)
+        if (devEntry?.externalPath != null) {
+            deviceIndex.savePdfStateByPath(devEntry.externalPath, page, bookmarks)
+        }
         mutex.withLock {
             val current = _state.value
+            if (current.files.none { it.id == id }) return@withLock
             val updatedFiles = current.files.map {
                 if (it.id == id) it.copy(lastPdfPage = page.coerceAtLeast(0), pdfBookmarks = bookmarks.distinct().sorted()) else it
             }
@@ -724,7 +1089,7 @@ class LibraryRepository(private val context: Context) {
     suspend fun computeAndCacheSha256(fileId: String): String? = withContext(Dispatchers.IO) {
         val entry = mutex.withLock {
             _state.value.files.find { it.id == fileId }
-        } ?: return@withContext null
+        } ?: deviceIndex.queryById(fileId) ?: return@withContext null
         entry.contentHash?.takeIf { it.isNotBlank() }?.let { return@withContext it }
 
         val hash = try {
@@ -733,6 +1098,11 @@ class LibraryRepository(private val context: Context) {
         } catch (_: Exception) {
             null
         } ?: return@withContext null
+
+        if (entry.externalPath != null) {
+            deviceIndex.saveContentHashByPath(entry.externalPath, hash)
+            return@withContext hash
+        }
 
         mutex.withLock {
             val current = _state.value
@@ -750,6 +1120,11 @@ class LibraryRepository(private val context: Context) {
     }
 
     suspend fun renameItem(id: String, newName: String) = withContext(Dispatchers.IO) {
+        val devEntry = deviceIndex.queryById(id)
+        if (devEntry != null && _state.value.files.none { it.id == id }) {
+            renameDeviceEntry(devEntry, newName)
+            return@withContext
+        }
         mutex.withLock {
             val current = _state.value
             val targetFile = current.files.find { it.id == id }
@@ -1033,10 +1408,15 @@ class LibraryRepository(private val context: Context) {
     }
 
     suspend fun deleteItems(ids: Set<String>) = withContext(Dispatchers.IO) {
+        val devTargets = deviceIndex.queryByIds(ids).filter { it.externalPath != null }
+        if (devTargets.isNotEmpty()) {
+            deleteDeviceEntries(devTargets)
+        }
         mutex.withLock {
             val current = _state.value
             val entriesToRemove = current.files.filter { it.id in ids }
             val extraItemsToRemove = current.items.filter { item -> item.id in ids && entriesToRemove.none { it.id == item.id } }
+            if (entriesToRemove.isEmpty() && extraItemsToRemove.isEmpty()) return@withLock
             val now = System.currentTimeMillis()
             val addedRecycled = mutableListOf<RecycleBinEntry>()
 
@@ -1162,7 +1542,7 @@ class LibraryRepository(private val context: Context) {
 
     fun collectScanCandidates(): List<ScannedFileCandidate> {
         val current = _state.value
-        return current.files.map { entry ->
+        val libraryCandidates = current.files.map { entry ->
             ScannedFileCandidate(
                 id = entry.id,
                 name = entry.name,
@@ -1177,6 +1557,13 @@ class LibraryRepository(private val context: Context) {
                 isReadOnlyExternal = entry.isLinkedExternal
             )
         }
+        val deviceCandidates = if (current.permissionStatus.isGranted) {
+            deviceIndex.queryScanCandidates(limit = 10_000, offset = 0)
+        } else {
+            emptyList()
+        }
+        return (libraryCandidates + deviceCandidates)
+            .distinctBy { it.localFilePath ?: it.id }
     }
 
     suspend fun saveDuplicateScanOutput(output: DuplicateScanOutput) = withContext(Dispatchers.IO) {
@@ -1631,6 +2018,22 @@ class LibraryRepository(private val context: Context) {
             storage.recycleFileFor(it.recycledFileName).exists()
         }
 
+        val wasGrantedBefore = prefs.getBoolean(PREF_PERM_GRANTED_BEFORE, false)
+        val wasRequestedBefore = prefs.getBoolean(PREF_PERM_REQUESTED_BEFORE, false)
+        val permStatus = StoragePermissionHelper.getPermissionStatus(
+            context = context,
+            wasPreviouslyGranted = wasGrantedBefore,
+            wasPreviouslyRequested = wasRequestedBefore
+        )
+        if (permStatus.isGranted) {
+            prefs.edit().putBoolean(PREF_PERM_GRANTED_BEFORE, true).apply()
+        } else if (wasGrantedBefore) {
+            deviceIndex.clearAllFiles()
+        }
+        val devStats = if (permStatus.isGranted) deviceIndex.queryStats() else DeviceStorageIndexStats()
+        val devMedia = if (permStatus.isGranted) deviceIndex.queryMediaItems() else emptyList()
+        val devRoots = if (permStatus.isGranted) deviceScanner.availableRoots().map { it.absolutePath } else emptyList()
+
         val state = LibraryState(
             ready = true,
             items = verifiedItems,
@@ -1643,7 +2046,15 @@ class LibraryRepository(private val context: Context) {
             duplicateHistory = payloadV2.duplicateHistory,
             themeMode = savedTheme,
             preferences = userPrefs,
-            cacheBytes = thumbnailCache.cacheSizeBytes() + storage.tempFilesSizeBytes()
+            cacheBytes = thumbnailCache.cacheSizeBytes() + storage.tempFilesSizeBytes(),
+            permissionStatus = permStatus,
+            deviceScanState = DeviceScanState(
+                totalIndexedFiles = devStats.totalFiles,
+                totalIndexedBytes = devStats.totalBytes
+            ),
+            deviceStats = devStats,
+            deviceMediaItems = devMedia,
+            deviceStorageRoots = devRoots
         )
         if (migratedFromV1 || verifiedFiles.size != payloadV2.files.size || verifiedRecycle.size != payloadV2.recycleBin.size) {
             savePayload(state)
@@ -1663,6 +2074,7 @@ class LibraryRepository(private val context: Context) {
             skipDuplicatesOnImport = prefs.getBoolean(PREF_SKIP_DUPLICATES, true),
             autoSyncLinkedFolders = prefs.getBoolean(PREF_AUTO_SYNC_SAF, false),
             confirmBeforeDelete = prefs.getBoolean(PREF_CONFIRM_DELETE, true),
+            autoWatchStorageChanges = prefs.getBoolean(PREF_AUTO_WATCH_STORAGE, true),
             subtitleSize = enumOrDefault(prefs.getString(PREF_SUB_SIZE, null), SubtitleSize.MEDIUM),
             subtitlePosition = enumOrDefault(prefs.getString(PREF_SUB_POSITION, null), SubtitlePosition.BOTTOM),
             subtitleStyle = enumOrDefault(prefs.getString(PREF_SUB_STYLE, null), SubtitleStyle.BOX)
@@ -1681,6 +2093,7 @@ class LibraryRepository(private val context: Context) {
             .putBoolean(PREF_SKIP_DUPLICATES, userPrefs.skipDuplicatesOnImport)
             .putBoolean(PREF_AUTO_SYNC_SAF, userPrefs.autoSyncLinkedFolders)
             .putBoolean(PREF_CONFIRM_DELETE, userPrefs.confirmBeforeDelete)
+            .putBoolean(PREF_AUTO_WATCH_STORAGE, userPrefs.autoWatchStorageChanges)
             .putString(PREF_SUB_SIZE, userPrefs.subtitleSize.name)
             .putString(PREF_SUB_POSITION, userPrefs.subtitlePosition.name)
             .putString(PREF_SUB_STYLE, userPrefs.subtitleStyle.name)
@@ -1822,6 +2235,9 @@ class LibraryRepository(private val context: Context) {
         private const val PREF_SKIP_DUPLICATES = "pd_skip_duplicates"
         private const val PREF_AUTO_SYNC_SAF = "pd_auto_sync_saf"
         private const val PREF_CONFIRM_DELETE = "pd_confirm_delete"
+        private const val PREF_AUTO_WATCH_STORAGE = "pd_auto_watch_storage"
+        private const val PREF_PERM_GRANTED_BEFORE = "pd_perm_granted_before"
+        private const val PREF_PERM_REQUESTED_BEFORE = "pd_perm_requested_before"
         private const val PREF_SUB_SIZE = "pd_sub_size"
         private const val PREF_SUB_POSITION = "pd_sub_position"
         private const val PREF_SUB_STYLE = "pd_sub_style"

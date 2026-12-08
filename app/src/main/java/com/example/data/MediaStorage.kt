@@ -93,7 +93,19 @@ class MediaStorage(private val context: Context) {
     }
 
     fun resolveLocalFile(entry: FileEntry): File? {
-        if (entry.isLinkedExternal || entry.storedName.isBlank() || !isSafeFileName(entry.storedName)) return null
+        if (entry.isLinkedExternal) return null
+        val devPath = entry.externalPath
+        if (!devPath.isNullOrBlank()) {
+            val f = File(devPath)
+            val appPriv = listOfNotNull(
+                runCatching { context.filesDir.canonicalPath }.getOrNull(),
+                runCatching { context.cacheDir.canonicalPath }.getOrNull()
+            )
+            val canon = runCatching { f.canonicalPath }.getOrNull() ?: return null
+            if (DeviceStorageScanner.isProtectedPath(canon, appPriv)) return null
+            return if (f.exists() && f.isFile && f.canRead()) f else null
+        }
+        if (entry.storedName.isBlank() || !isSafeFileName(entry.storedName)) return null
         val libFile = libraryFileFor(entry.storedName)
         if (libFile.exists() && libFile.isFile) return libFile
         val medFile = fileFor(entry.storedName)
@@ -169,6 +181,11 @@ class MediaStorage(private val context: Context) {
         if (item.isLinkedExternal) {
             val uri = Uri.parse(item.externalUri)
             return if (isUriReadable(uri)) uri else null
+        }
+        val devPath = item.externalPath
+        if (!devPath.isNullOrBlank()) {
+            val f = File(devPath)
+            return if (f.exists() && f.isFile && f.canRead()) Uri.fromFile(f) else null
         }
         if (!isSafeFileName(item.storedName)) return null
         val file = fileFor(item.storedName)
@@ -464,6 +481,158 @@ class MediaStorage(private val context: Context) {
             ?.filter { it.isFile && !it.name.endsWith(".tmp") }
             ?.sumOf { it.length() } ?: 0L
         return mediaTotal + libraryTotal
+    }
+
+    fun validateWritableDeviceDir(dir: File) {
+        val appPriv = listOfNotNull(
+            runCatching { context.filesDir.canonicalPath }.getOrNull(),
+            runCatching { context.cacheDir.canonicalPath }.getOrNull()
+        )
+        val canon = runCatching { dir.canonicalPath }.getOrNull()
+            ?: throw SecurityException("Directory path is invalid.")
+        if (DeviceStorageScanner.isProtectedPath(canon, appPriv)) {
+            throw SecurityException("This directory is protected by Android and cannot be modified.")
+        }
+        if (!dir.exists() || !dir.isDirectory || !dir.canWrite()) {
+            throw IllegalStateException("Destination folder is not writable.")
+        }
+    }
+
+    fun createDeviceDirectory(parentDir: File, folderName: String): File {
+        validateWritableDeviceDir(parentDir)
+        val trimmed = folderName.trim()
+        if (!isSafeFileName(trimmed)) {
+            throw IllegalArgumentException("Enter a valid folder name.")
+        }
+        val target = File(parentDir, trimmed)
+        val canonParent = parentDir.canonicalPath
+        val canonTarget = target.canonicalPath
+        if (!canonTarget.startsWith("$canonParent${File.separator}")) {
+            throw SecurityException("Invalid folder destination.")
+        }
+        if (target.exists()) {
+            throw IllegalArgumentException("A file or folder named $trimmed already exists.")
+        }
+        if (!target.mkdir()) {
+            throw IllegalStateException("Could not create folder $trimmed.")
+        }
+        return target
+    }
+
+    fun createDeviceTextFile(parentDir: File, fileName: String, content: String): File {
+        validateWritableDeviceDir(parentDir)
+        val trimmed = fileName.trim()
+        if (!isSafeFileName(trimmed)) {
+            throw IllegalArgumentException("Enter a valid file name.")
+        }
+        val target = File(parentDir, trimmed)
+        val canonParent = parentDir.canonicalPath
+        val canonTarget = target.canonicalPath
+        if (!canonTarget.startsWith("$canonParent${File.separator}")) {
+            throw SecurityException("Invalid file destination.")
+        }
+        if (target.exists()) {
+            throw IllegalArgumentException("A file named $trimmed already exists.")
+        }
+        FileOutputStream(target).use { out ->
+            out.write(content.toByteArray(Charsets.UTF_8))
+            out.fd.sync()
+        }
+        return target
+    }
+
+    fun renameDeviceFile(file: File, newName: String): File {
+        val parent = file.parentFile ?: throw IllegalStateException("Parent directory not found.")
+        validateWritableDeviceDir(parent)
+        val trimmed = newName.trim()
+        if (!isSafeFileName(trimmed)) {
+            throw IllegalArgumentException("Enter a valid name.")
+        }
+        val ext = if (file.isFile) file.name.substringAfterLast('.', "") else ""
+        val resolvedName = if (ext.isNotEmpty() && !trimmed.lowercase().endsWith(".${ext.lowercase()}")) {
+            "$trimmed.$ext"
+        } else {
+            trimmed
+        }
+        val dest = File(parent, resolvedName)
+        if (dest.canonicalPath == file.canonicalPath) return file
+        if (dest.exists()) {
+            throw IllegalArgumentException("$resolvedName already exists in this folder.")
+        }
+        if (!file.renameTo(dest)) {
+            throw IllegalStateException("Could not rename ${file.name}.")
+        }
+        return dest
+    }
+
+    fun copyDeviceFile(sourceFile: File, targetDir: File): File {
+        validateWritableDeviceDir(targetDir)
+        if (!sourceFile.exists() || !sourceFile.isFile || !sourceFile.canRead()) {
+            throw IllegalStateException("Source file ${sourceFile.name} could not be read.")
+        }
+        val target = disambiguateDeviceFile(targetDir, sourceFile.name)
+        val temp = File(targetDir, ".${target.name}.${UUID.randomUUID().toString().take(6)}.tmp")
+        try {
+            FileInputStream(sourceFile).use { input ->
+                FileOutputStream(temp).use { output ->
+                    input.copyTo(output, bufferSize = 64 * 1024)
+                    output.fd.sync()
+                }
+            }
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = false)
+                temp.delete()
+            }
+            return target
+        } catch (e: Exception) {
+            temp.delete()
+            throw e
+        }
+    }
+
+    fun moveDeviceFile(sourceFile: File, targetDir: File): File {
+        validateWritableDeviceDir(targetDir)
+        if (!sourceFile.exists() || !sourceFile.isFile) {
+            throw IllegalStateException("Source file ${sourceFile.name} does not exist.")
+        }
+        if (sourceFile.parentFile?.canonicalPath == targetDir.canonicalPath) {
+            return sourceFile
+        }
+        val target = disambiguateDeviceFile(targetDir, sourceFile.name)
+        if (sourceFile.renameTo(target)) {
+            return target
+        }
+        val copied = copyDeviceFile(sourceFile, targetDir)
+        if (copied.exists() && copied.length() == sourceFile.length()) {
+            sourceFile.delete()
+        }
+        return copied
+    }
+
+    fun deleteDeviceFile(file: File): Boolean {
+        val appPriv = listOfNotNull(
+            runCatching { context.filesDir.canonicalPath }.getOrNull(),
+            runCatching { context.cacheDir.canonicalPath }.getOrNull()
+        )
+        val canon = runCatching { file.canonicalPath }.getOrNull() ?: return false
+        if (DeviceStorageScanner.isProtectedPath(canon, appPriv)) {
+            throw SecurityException("Protected path cannot be deleted.")
+        }
+        return if (file.isDirectory) file.deleteRecursively() else file.delete()
+    }
+
+    private fun disambiguateDeviceFile(dir: File, desiredName: String): File {
+        val first = File(dir, desiredName)
+        if (!first.exists()) return first
+        val dot = desiredName.lastIndexOf('.')
+        val base = if (dot > 0) desiredName.substring(0, dot) else desiredName
+        val ext = if (dot > 0) desiredName.substring(dot) else ""
+        var suffix = 2
+        while (true) {
+            val candidate = File(dir, "$base ($suffix)$ext")
+            if (!candidate.exists()) return candidate
+            suffix++
+        }
     }
 
     private fun isSafeFileName(name: String): Boolean {

@@ -26,13 +26,17 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Monitor
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -77,7 +81,9 @@ fun SettingsScreen(
     onSyncLinkedFolders: () -> Unit,
     onUnlinkFolder: (String) -> Unit,
     onLinkFolderClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onRequestStoragePermission: (() -> Unit)? = null,
+    onRescanDeviceStorage: (() -> Unit)? = null
 ) {
     val totalCount = state.items.size
     val privateBytes = state.totalStorageBytes
@@ -413,6 +419,92 @@ fun SettingsScreen(
                                 onUpdatePreferences { it.copy(autoSyncLinkedFolders = checked) }
                             }
                         )
+                        SettingsSwitchRow(
+                            title = "Auto-refresh device storage",
+                            subtitle = "Monitor shared storage updates via MediaStore and incrementally rescan.",
+                            checked = prefs.autoWatchStorageChanges,
+                            testTag = "pref_auto_watch_storage_switch",
+                            onCheckedChange = { checked ->
+                                onUpdatePreferences { it.copy(autoWatchStorageChanges = checked) }
+                            }
+                        )
+                    }
+                }
+
+                // Full Device Storage Permission section
+                if (onRequestStoragePermission != null) {
+                    item {
+                        SectionTitle("Device storage access")
+                        Spacer(modifier = Modifier.height(10.dp))
+                        SettingsCard {
+                            val perm = state.permissionStatus
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (perm.isGranted) Icons.Filled.VerifiedUser else Icons.Filled.LockOpen,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = perm.statusLabel,
+                                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = perm.explanation,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (perm.isGranted) {
+                                        Text(
+                                            text = "${state.deviceStats.totalFiles} indexed device files · ${formatBytes(state.deviceStats.totalBytes)}",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (!perm.isGranted) {
+                                    Button(
+                                        onClick = onRequestStoragePermission,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.testTag("settings_storage_permission_button")
+                                    ) {
+                                        Text(
+                                            if (perm.requiresAllFilesSettings) "Open storage settings"
+                                            else "Grant permission"
+                                        )
+                                    }
+                                } else if (onRescanDeviceStorage != null) {
+                                    OutlinedButton(
+                                        onClick = onRescanDeviceStorage,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.testTag("settings_rescan_device_button")
+                                    ) {
+                                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Rescan device storage")
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
