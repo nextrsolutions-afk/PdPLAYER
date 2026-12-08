@@ -2,9 +2,7 @@ package com.example
 
 import com.example.data.PlaybackGestures
 import com.example.data.SubtitleParser
-import com.example.model.FileCategory
 import com.example.model.MediaKind
-import com.example.model.fileCategoryForName
 import com.example.model.formatBytes
 import com.example.model.formatDuration
 import com.example.model.mediaKindForName
@@ -22,19 +20,6 @@ class PdPlayerUnitTest {
         assertEquals(MediaKind.AUDIO, mediaKindForName("voice.opus"))
         assertNull(mediaKindForName("document.pdf"))
         assertNull(mediaKindForName("noextension"))
-    }
-
-    @Test
-    fun fileCategoryForNameClassifiesAllSevenCategories() {
-        assertEquals(FileCategory.IMAGES, fileCategoryForName("photo.JPEG"))
-        assertEquals(FileCategory.AUDIO, fileCategoryForName("track.mp3"))
-        assertEquals(FileCategory.VIDEOS, fileCategoryForName("movie.mkv"))
-        assertEquals(FileCategory.DOCUMENTS, fileCategoryForName("report.pdf"))
-        assertEquals(FileCategory.DOCUMENTS, fileCategoryForName("subs.srt"))
-        assertEquals(FileCategory.INSTALLATION, fileCategoryForName("installer.apk"))
-        assertEquals(FileCategory.COMPRESSED, fileCategoryForName("archive.7z"))
-        assertEquals(FileCategory.OTHER, fileCategoryForName("binary.dat"))
-        assertEquals(FileCategory.OTHER, fileCategoryForName("no_ext"))
     }
 
     @Test

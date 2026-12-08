@@ -68,7 +68,7 @@ class MainActivity : ComponentActivity() {
                     isInPipMode = isInPipMode,
                     onLaunchFilePicker = { folderId ->
                         pendingImportFolderId = folderId
-                        openFilesLauncher.launch(arrayOf("*/*"))
+                        openFilesLauncher.launch(arrayOf("video/*", "audio/*"))
                     },
                     onLaunchFolderCopyPicker = { folderId ->
                         pendingImportFolderId = folderId
