@@ -2,6 +2,8 @@ package com.example.ui.screens
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
@@ -43,8 +45,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.model.FileEntry
 import com.example.model.formatBytes
@@ -64,6 +68,7 @@ fun ImageViewerScreen(
     var error by remember(uri) { mutableStateOf<String?>(null) }
     var loading by remember(uri) { mutableStateOf(true) }
 
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
@@ -77,6 +82,17 @@ fun ImageViewerScreen(
         error = null
         withContext(Dispatchers.IO) {
             try {
+                val exifOrientation = try {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        ExifInterface(stream).getAttributeInt(
+                            ExifInterface.TAG_ORIENTATION,
+                            ExifInterface.ORIENTATION_NORMAL
+                        )
+                    } ?: ExifInterface.ORIENTATION_NORMAL
+                } catch (_: Exception) {
+                    ExifInterface.ORIENTATION_NORMAL
+                }
+
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 context.contentResolver.openInputStream(uri)?.use {
                     BitmapFactory.decodeStream(it, null, bounds)
@@ -84,17 +100,30 @@ fun ImageViewerScreen(
                 if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
                     error = "Could not decode image."
                 } else {
-                    dimensions = bounds.outWidth to bounds.outHeight
+                    val rotated90or270 = exifOrientation == ExifInterface.ORIENTATION_ROTATE_90 ||
+                        exifOrientation == ExifInterface.ORIENTATION_ROTATE_270 ||
+                        exifOrientation == ExifInterface.ORIENTATION_TRANSPOSE ||
+                        exifOrientation == ExifInterface.ORIENTATION_TRANSVERSE
+                    dimensions = if (rotated90or270) {
+                        bounds.outHeight to bounds.outWidth
+                    } else {
+                        bounds.outWidth to bounds.outHeight
+                    }
+
                     var sample = 1
                     val maxDim = 2048
                     while ((bounds.outWidth / sample) > maxDim || (bounds.outHeight / sample) > maxDim) {
                         sample *= 2
                     }
                     val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                    bitmap = context.contentResolver.openInputStream(uri)?.use {
+                    val rawBmp = context.contentResolver.openInputStream(uri)?.use {
                         BitmapFactory.decodeStream(it, null, opts)
                     }
-                    if (bitmap == null) error = "Could not decode image."
+                    if (rawBmp == null) {
+                        error = "Could not decode image."
+                    } else {
+                        bitmap = applyExifOrientation(rawBmp, exifOrientation)
+                    }
                 }
             } catch (e: OutOfMemoryError) {
                 error = "Image is too large to decode into memory."
@@ -156,6 +185,7 @@ fun ImageViewerScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .onSizeChanged { viewportSize = it }
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onDoubleTap = {
@@ -175,8 +205,10 @@ fun ImageViewerScreen(
                         val next = (scale * zoom).coerceIn(1f, 5f)
                         scale = next
                         if (next > 1f) {
-                            offsetX += pan.x
-                            offsetY += pan.y
+                            val maxX = (viewportSize.width * (next - 1f) / 2f).coerceAtLeast(0f)
+                            val maxY = (viewportSize.height * (next - 1f) / 2f).coerceAtLeast(0f)
+                            offsetX = (offsetX + pan.x).coerceIn(-maxX, maxX)
+                            offsetY = (offsetY + pan.y).coerceIn(-maxY, maxY)
                         } else {
                             offsetX = 0f
                             offsetY = 0f
@@ -222,5 +254,32 @@ fun ImageViewerScreen(
                 }
             }
         }
+    }
+}
+
+private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+    val matrix = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.setScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> {
+            matrix.setRotate(90f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+        ExifInterface.ORIENTATION_TRANSVERSE -> {
+            matrix.setRotate(270f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(270f)
+        else -> return bitmap
+    }
+    return try {
+        val transformed = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        if (transformed !== bitmap) bitmap.recycle()
+        transformed
+    } catch (_: OutOfMemoryError) {
+        bitmap
     }
 }

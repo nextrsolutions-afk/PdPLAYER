@@ -53,7 +53,8 @@ data class SafBrowserUiState(
     val breadcrumbs: List<SafBreadcrumb> = emptyList(),
     val nodes: List<SafDocumentNode> = emptyList(),
     val isLoading: Boolean = false,
-    val error: String? = null
+    val error: String? = null,
+    val canCreateSubfolder: Boolean = true
 )
 
 data class DeviceBrowserUiState(
@@ -454,12 +455,19 @@ class FileToolsDelegate(
     private suspend fun loadSafNodes(treeUri: Uri, dirUri: Uri) {
         try {
             val nodes = repository.listSafDirectory(treeUri, dirUri)
-            _safBrowser.value = _safBrowser.value.copy(nodes = nodes, isLoading = false, error = null)
+            val writable = repository.canWriteSafDirectory(treeUri, dirUri)
+            _safBrowser.value = _safBrowser.value.copy(
+                nodes = nodes,
+                isLoading = false,
+                error = null,
+                canCreateSubfolder = writable
+            )
         } catch (e: Exception) {
             _safBrowser.value = _safBrowser.value.copy(
                 nodes = emptyList(),
                 isLoading = false,
-                error = e.message ?: "Folder access error."
+                error = e.message ?: "Folder access error.",
+                canCreateSubfolder = false
             )
         }
     }

@@ -64,7 +64,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,7 +82,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.DiscoveredFilterCategory
 import com.example.model.FileCategory
 import com.example.model.FileEntry
+import com.example.model.FileTypeRegistry
 import com.example.model.MediaItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.model.MediaKind
 import com.example.model.ROOT_FOLDER_ID
 import com.example.ui.components.AddToPlaylistDialog
@@ -165,8 +172,12 @@ fun LibraryShell(
     val activeViewer by viewModel.fileTools.activeViewer.collectAsStateWithLifecycle()
 
     val reducedMotion = rememberReducedMotion()
+    val shellScope = rememberCoroutineScope()
 
-    var currentTab by remember { mutableStateOf(LibraryTab.HOME) }
+    var currentTabName by rememberSaveable { mutableStateOf(LibraryTab.HOME.name) }
+    val currentTab = remember(currentTabName) {
+        LibraryTab.entries.find { it.name == currentTabName } ?: LibraryTab.HOME
+    }
     var importSheetTargetFolder by remember { mutableStateOf<String?>(null) }
     var activeToolRoute by remember { mutableStateOf<FileToolRoute?>(null) }
     var requestedCategoryFilter by remember { mutableStateOf<FileCategory?>(null) }
@@ -196,28 +207,36 @@ fun LibraryShell(
     }
 
     fun shareEntries(entries: List<FileEntry>) {
-        val shareIntent = viewModel.fileTools.buildShareIntent(entries)
-        if (shareIntent == null) {
-            viewModel.showToast("Selected files cannot be shared.")
-            return
-        }
-        try {
-            context.startActivity(Intent.createChooser(shareIntent, "Share"))
-        } catch (_: Exception) {
-            viewModel.showToast("No app found to handle sharing.")
+        shellScope.launch {
+            val shareIntent = withContext(Dispatchers.IO) {
+                viewModel.fileTools.buildShareIntent(entries)
+            }
+            if (shareIntent == null) {
+                viewModel.showToast("Selected files cannot be shared.")
+                return@launch
+            }
+            try {
+                context.startActivity(Intent.createChooser(shareIntent, "Share"))
+            } catch (_: Exception) {
+                viewModel.showToast("No app found to handle sharing.")
+            }
         }
     }
 
     fun openExternal(entry: FileEntry) {
-        val intent = viewModel.fileTools.buildExternalOpenIntent(entry)
-        if (intent == null) {
-            viewModel.showToast("No compatible app found for ${entry.name}.")
-            return
-        }
-        try {
-            context.startActivity(intent)
-        } catch (_: Exception) {
-            viewModel.showToast("Could not open ${entry.name} externally.")
+        shellScope.launch {
+            val intent = withContext(Dispatchers.IO) {
+                viewModel.fileTools.buildExternalOpenIntent(entry)
+            }
+            if (intent == null) {
+                viewModel.showToast("No compatible app found for ${entry.name}.")
+                return@launch
+            }
+            try {
+                context.startActivity(intent)
+            } catch (_: Exception) {
+                viewModel.showToast("Could not open ${entry.name} externally.")
+            }
         }
     }
 
@@ -268,7 +287,7 @@ fun LibraryShell(
                                         val selected = currentTab == tab
                                         NavigationBarItem(
                                             selected = selected,
-                                            onClick = { currentTab = tab },
+                                            onClick = { currentTabName = tab.name },
                                             icon = {
                                                 Icon(
                                                     imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
@@ -311,7 +330,7 @@ fun LibraryShell(
                                     val selected = currentTab == tab
                                     NavigationRailItem(
                                         selected = selected,
-                                        onClick = { currentTab = tab },
+                                        onClick = { currentTabName = tab.name },
                                         icon = {
                                             Icon(
                                                 imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
@@ -561,7 +580,21 @@ fun LibraryShell(
                         onRenameNode = viewModel.fileTools::renameSafNode,
                         onDeleteNode = viewModel.fileTools::deleteSafNode,
                         onImportToLibrary = { uri -> viewModel.importFiles(listOf(uri), ROOT_FOLDER_ID) },
-                        onClose = viewModel.fileTools::closeSafBrowser
+                        onClose = viewModel.fileTools::closeSafBrowser,
+                        onOpenNode = { node ->
+                            val typeInfo = FileTypeRegistry.classify(node.name, node.mimeType)
+                            val entry = FileEntry(
+                                id = "saf_${node.uriString.hashCode()}",
+                                name = node.name,
+                                category = node.category,
+                                mimeType = node.mimeType ?: typeInfo.mimeType,
+                                sizeBytes = node.sizeBytes,
+                                modifiedAt = node.modifiedAt,
+                                externalUri = node.uriString,
+                                sourceTreeUri = node.treeUriString
+                            )
+                            openEntryWithPermissions(entry)
+                        }
                     )
                 }
             }
@@ -586,7 +619,7 @@ fun LibraryShell(
                             onOpenInstalledApps = { activeToolRoute = FileToolRoute.INSTALLED_APPS },
                             onOpenCategory = { cat ->
                                 requestedCategoryFilter = cat
-                                currentTab = LibraryTab.FILES
+                                currentTabName = LibraryTab.FILES.name
                                 activeToolRoute = null
                             },
                             onBack = { activeToolRoute = null },
@@ -598,7 +631,7 @@ fun LibraryShell(
                             },
                             onOpenDiscoveredFilter = { filter ->
                                 requestedDiscoveredFilter = filter
-                                currentTab = LibraryTab.FILES
+                                currentTabName = LibraryTab.FILES.name
                                 activeToolRoute = null
                             },
                             onOpenCandidate = { candidate ->
@@ -752,9 +785,18 @@ fun LibraryShell(
                     )
                 }
                 is ActiveFileViewer.ExternalFallback -> {
+                    val canOpenExternal by produceState(
+                        initialValue = true,
+                        key1 = viewer.entry.id,
+                        key2 = viewer.entry.externalUri
+                    ) {
+                        value = withContext(Dispatchers.IO) {
+                            viewModel.fileTools.buildExternalOpenIntent(viewer.entry) != null
+                        }
+                    }
                     ExternalViewerFallbackDialog(
                         entry = viewer.entry,
-                        canOpenExternal = viewModel.fileTools.buildExternalOpenIntent(viewer.entry) != null,
+                        canOpenExternal = canOpenExternal,
                         onOpenExternal = { openExternal(viewer.entry) },
                         onDismiss = viewModel.fileTools::closeViewer
                     )

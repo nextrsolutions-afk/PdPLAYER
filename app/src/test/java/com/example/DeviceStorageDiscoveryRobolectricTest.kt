@@ -40,7 +40,11 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StorageDashboardScreen
 import com.example.ui.theme.PdPlayerTheme
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -709,5 +713,47 @@ class DeviceStorageDiscoveryRobolectricTest {
         composeRule.onNodeWithText("Save").performClick()
         composeRule.waitForIdle()
         assertEquals("track.zip", zipRequestedName)
+    }
+
+    @Test
+    fun concurrentDeviceScanDoesNotClobberFavoriteMutations() = runBlocking {
+        val docsDir = File(tempSharedRoot, "Documents").apply { mkdirs() }
+        repeat(40) { idx ->
+            File(docsDir, "doc_$idx.txt").writeText("hello $idx")
+        }
+        val helper = DevicePermissionHelper(
+            context = app,
+            overrideReadGranted = { true },
+            overrideWriteGranted = { true }
+        )
+        helper.resetTrackingForTests()
+        val storage = MediaStorage(app)
+        val scanner = DeviceStorageScanner(app, storage, rootsProvider = { listOf(tempSharedRoot) })
+        val repo = LibraryRepository(
+            context = app,
+            permissionHelper = helper,
+            storage = storage,
+            deviceScanner = scanner
+        )
+        repo.initialize()
+
+        // Seed an app library file to toggle favorite concurrently during a background scan
+        val appMedia = File(tempSharedRoot, "song.mp3").apply { writeBytes(ByteArray(1024) { 7 }) }
+        repo.importUris(listOf(android.net.Uri.fromFile(appMedia)), com.example.model.ROOT_FOLDER_ID)
+        val itemId = repo.state.value.items.first().id
+
+        val scanDeferred = async(Dispatchers.Default) {
+            repo.scanDeviceStorage(forceRefresh = true)
+        }
+        val mutateDeferred = async(Dispatchers.Default) {
+            delay(5L)
+            repo.toggleFavorite(itemId)
+        }
+        awaitAll(scanDeferred, mutateDeferred)
+
+        val finalState = repo.state.value
+        assertTrue(finalState.files.first { it.id == itemId }.favorite)
+        assertTrue(finalState.discoveredFiles.size >= 40)
+        assertFalse(finalState.deviceScanProgress.isScanning)
     }
 }

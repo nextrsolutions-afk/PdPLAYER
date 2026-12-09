@@ -84,6 +84,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState != null) {
+            pendingImportFolderId = savedInstanceState.getString(KEY_PENDING_IMPORT_FOLDER_ID, ROOT_FOLDER_ID)
+            pendingFolderCopyMode = savedInstanceState.getBoolean(KEY_PENDING_FOLDER_COPY_MODE, true)
+        }
         enableEdgeToEdge()
 
         setContent {
@@ -140,10 +144,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(KEY_PENDING_IMPORT_FOLDER_ID, pendingImportFolderId)
+        outState.putBoolean(KEY_PENDING_FOLDER_COPY_MODE, pendingFolderCopyMode)
+    }
+
     override fun onStop() {
         super.onStop()
         viewModel.persistCurrentPosition(force = true)
-        if (!viewModel.libraryState.value.preferences.backgroundAudioEnabled &&
+        val currentlyInPip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            isInPictureInPictureMode || isInPipMode
+        } else {
+            isInPipMode
+        }
+        if (!currentlyInPip &&
+            !viewModel.libraryState.value.preferences.backgroundAudioEnabled &&
             viewModel.playerState.value.isPlaying
         ) {
             viewModel.togglePlayPause()
@@ -156,6 +172,11 @@ class MainActivity : ComponentActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPipMode = isInPictureInPictureMode
+    }
+
+    private companion object {
+        const val KEY_PENDING_IMPORT_FOLDER_ID = "pending_import_folder_id"
+        const val KEY_PENDING_FOLDER_COPY_MODE = "pending_folder_copy_mode"
     }
 
     private fun requestNotificationPermissionIfNeeded() {

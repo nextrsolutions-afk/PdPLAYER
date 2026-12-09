@@ -45,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -61,6 +62,8 @@ import com.example.model.InstalledAppInfo
 import com.example.model.formatBytes
 import com.example.ui.InstalledAppsUiState
 import com.example.ui.theme.JetBrainsMonoFamily
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun InstalledAppsScreen(
@@ -250,8 +253,10 @@ private fun InstalledAppRow(
     onLaunch: () -> Unit,
     onAppInfo: () -> Unit
 ) {
-    val iconBitmap = remember(app.packageName) {
-        installedAppsRepo.loadAppIcon(app.packageName)?.toBitmapOrNull(96)
+    val iconBitmap by produceState<Bitmap?>(initialValue = null, key1 = app.packageName) {
+        value = withContext(Dispatchers.IO) {
+            installedAppsRepo.loadAppIcon(app.packageName)?.toBitmapOrNull(96)
+        }
     }
 
     Row(
@@ -270,9 +275,10 @@ private fun InstalledAppRow(
                 .background(MaterialTheme.colorScheme.primaryContainer),
             contentAlignment = Alignment.Center
         ) {
-            if (iconBitmap != null) {
+            val resolvedIcon = iconBitmap
+            if (resolvedIcon != null) {
                 Image(
-                    bitmap = iconBitmap.asImageBitmap(),
+                    bitmap = resolvedIcon.asImageBitmap(),
                     contentDescription = app.appName,
                     modifier = Modifier.size(38.dp)
                 )

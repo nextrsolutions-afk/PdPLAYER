@@ -14,6 +14,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
@@ -132,8 +133,17 @@ class ArchiveManager(private val context: Context) {
         if (!destDir.exists()) destDir.mkdirs()
         val destCanonical = destDir.canonicalPath
 
-        val allEntries = listZipEntries(uri).filter { !it.isDirectory }
-        val total = allEntries.size
+        val total = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+            try {
+                ZipFile(File(uri.path!!)).use { zf ->
+                    zf.entries().asSequence().count { !it.isDirectory }
+                }
+            } catch (_: Exception) {
+                0
+            }
+        } else {
+            0
+        }
 
         val extractedFiles = mutableListOf<File>()
         var skipped = 0
@@ -145,7 +155,21 @@ class ArchiveManager(private val context: Context) {
         val stream = context.contentResolver.openInputStream(uri)
             ?: throw IllegalStateException("Cannot open archive file.")
         stream.use { raw ->
-            ZipInputStream(raw.buffered()).use { zip ->
+            var compressedBytesRead = 0L
+            val countingRaw = object : java.io.FilterInputStream(raw) {
+                override fun read(): Int {
+                    val b = super.read()
+                    if (b >= 0) compressedBytesRead++
+                    return b
+                }
+
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    val n = super.read(b, off, len)
+                    if (n > 0) compressedBytesRead += n
+                    return n
+                }
+            }
+            ZipInputStream(countingRaw.buffered()).use { zip ->
                 var entry: ZipEntry? = zip.nextEntry
                 while (entry != null) {
                     currentCoroutineContext().ensureActive()
@@ -155,7 +179,7 @@ class ArchiveManager(private val context: Context) {
                             ArchiveProgress(
                                 isRunning = true,
                                 processedEntries = processed,
-                                totalEntries = total.coerceAtLeast(processed),
+                                totalEntries = if (total > 0) total.coerceAtLeast(processed) else 0,
                                 currentEntry = entry.name
                             )
                         )
@@ -167,7 +191,6 @@ class ArchiveManager(private val context: Context) {
                         ) {
                             throw SecurityException("Blocked unsafe archive path: ${entry.name}")
                         }
-                        candidate.parentFile?.let { if (!it.exists()) it.mkdirs() }
 
                         var target = candidate
                         var shouldWrite = true
@@ -188,7 +211,11 @@ class ArchiveManager(private val context: Context) {
                         }
 
                         if (shouldWrite) {
+                            target.parentFile?.let { if (!it.exists()) it.mkdirs() }
                             val temp = File(target.parentFile, "${target.name}.extract.tmp")
+                            val compressedHint = entry.compressedSize
+                            val entryStartCompressedOffset = compressedBytesRead
+                            var entryBytes = 0L
                             try {
                                 FileOutputStream(temp).use { out ->
                                     val buffer = ByteArray(32 * 1024)
@@ -196,19 +223,23 @@ class ArchiveManager(private val context: Context) {
                                         currentCoroutineContext().ensureActive()
                                         val read = zip.read(buffer)
                                         if (read <= 0) break
+                                        entryBytes += read
                                         totalExtractedBytes += read
                                         if (totalExtractedBytes > MAX_EXTRACT_BYTES) {
                                             throw IllegalStateException("Extraction stopped: archive exceeds safe 2 GB size limit.")
+                                        }
+                                        if (entryBytes > ZIP_BOMB_CHECK_THRESHOLD) {
+                                            val observedCompressed = (compressedBytesRead - entryStartCompressedOffset).coerceAtLeast(1L)
+                                            val divisor = if (compressedHint > 0L) compressedHint else observedCompressed
+                                            if (entryBytes / divisor > MAX_COMPRESSION_RATIO) {
+                                                throw SecurityException("Extraction stopped: suspicious compression ratio detected in ${entry.name}.")
+                                            }
                                         }
                                         out.write(buffer, 0, read)
                                     }
                                     out.fd.sync()
                                 }
-                                if (target.exists()) target.delete()
-                                if (!temp.renameTo(target)) {
-                                    temp.copyTo(target, overwrite = true)
-                                    temp.delete()
-                                }
+                                AtomicFileOps.replaceTargetWithTemp(temp, target)
                                 extractedFiles.add(target)
                             } catch (e: Exception) {
                                 temp.delete()
@@ -282,16 +313,11 @@ class ArchiveManager(private val context: Context) {
                     zos.close()
                 }
             }
-            if (outputFile.exists()) outputFile.delete()
-            if (!temp.renameTo(outputFile)) {
-                temp.copyTo(outputFile, overwrite = true)
-                temp.delete()
-            }
+            AtomicFileOps.replaceTargetWithTemp(temp, outputFile)
             onProgress(ArchiveProgress(isRunning = false, processedEntries = sources.size, totalEntries = sources.size))
             outputFile.length()
         } catch (e: Exception) {
             temp.delete()
-            outputFile.delete()
             throw e
         }
     }
@@ -325,5 +351,7 @@ class ArchiveManager(private val context: Context) {
 
     companion object {
         private const val MAX_EXTRACT_BYTES = 2L * 1024L * 1024L * 1024L
+        private const val ZIP_BOMB_CHECK_THRESHOLD = 16L * 1024L * 1024L
+        private const val MAX_COMPRESSION_RATIO = 120L
     }
 }

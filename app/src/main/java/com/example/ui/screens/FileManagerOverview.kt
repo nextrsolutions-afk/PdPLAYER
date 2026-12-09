@@ -41,6 +41,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,8 +90,11 @@ fun FileManagerOverviewContent(
     onCancelDeviceScan: (() -> Unit)? = null
 ) {
     val allFiles = state.allAccessibleFiles
-    val categoryCounts = allFiles.groupingBy { it.category }.eachCount()
-    val categorySizes = allFiles.groupBy { it.category }.mapValues { (_, list) -> list.sumOf { it.sizeBytes } }
+    val (categoryCounts, categorySizes) = remember(state.files, state.discoveredFiles) {
+        val counts = allFiles.groupingBy { it.category }.eachCount()
+        val sizes = allFiles.groupBy { it.category }.mapValues { (_, list) -> list.sumOf { it.sizeBytes } }
+        counts to sizes
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
         if (onRequestStoragePermission != null &&
@@ -226,23 +230,27 @@ fun FileManagerOverviewContent(
                 }
             }
             if (onSelectDiscoveredFilter != null) {
-                val quickFilters = listOf(
-                    DiscoveredFilterCategory.DOWNLOADS,
-                    DiscoveredFilterCategory.RECENTLY_MODIFIED,
-                    DiscoveredFilterCategory.LARGE_FILES,
-                    DiscoveredFilterCategory.PDF,
-                    DiscoveredFilterCategory.WORD,
-                    DiscoveredFilterCategory.EXCEL,
-                    DiscoveredFilterCategory.POWERPOINT,
-                    DiscoveredFilterCategory.TEXT
-                )
+                val quickFilterCounts = remember(state.files, state.discoveredFiles) {
+                    val quickFilters = listOf(
+                        DiscoveredFilterCategory.DOWNLOADS,
+                        DiscoveredFilterCategory.RECENTLY_MODIFIED,
+                        DiscoveredFilterCategory.LARGE_FILES,
+                        DiscoveredFilterCategory.PDF,
+                        DiscoveredFilterCategory.WORD,
+                        DiscoveredFilterCategory.EXCEL,
+                        DiscoveredFilterCategory.POWERPOINT,
+                        DiscoveredFilterCategory.TEXT
+                    )
+                    quickFilters.map { filter ->
+                        filter to allFiles.count { FileTypeRegistry.matchesFilter(it, filter) }
+                    }
+                }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    quickFilters.forEach { filter ->
-                        val count = allFiles.count { FileTypeRegistry.matchesFilter(it, filter) }
+                    quickFilterCounts.forEach { (filter, count) ->
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
@@ -347,7 +355,7 @@ fun FileManagerOverviewContent(
         }
 
         // Recent files preview
-        val recent = state.recentlyAddedFiles.take(4)
+        val recent = remember(state.files, state.discoveredFiles) { state.recentlyAddedFiles.take(4) }
         if (recent.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(

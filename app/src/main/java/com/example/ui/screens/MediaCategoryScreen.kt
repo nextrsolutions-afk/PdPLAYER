@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -46,8 +47,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -90,6 +93,8 @@ fun MediaCategoryScreen(
 
     val title = if (kind == MediaKind.VIDEO) "Videos" else "Music"
 
+    var visibleLimit by remember(kind, query, sort, activeFilter) { mutableIntStateOf(150) }
+
     val items = remember(state.items, state.discoveredFiles, kind, query, sort, activeFilter) {
         val filtered = state.itemsFor(kind = kind).filter { item ->
             val matchesQuery = query.isBlank() ||
@@ -112,6 +117,9 @@ fun MediaCategoryScreen(
             MediaSort.ADDED -> filtered.sortedByDescending { it.addedAt }
             MediaSort.SIZE -> filtered.sortedByDescending { it.sizeBytes }
         }
+    }
+    val visibleItems = remember(items, visibleLimit) {
+        if (items.size > visibleLimit) items.take(visibleLimit) else items
     }
 
     Column(
@@ -379,13 +387,25 @@ fun MediaCategoryScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    gridItemsIndexed(items, key = { _, item -> "grid_${item.id}" }) { idx, item ->
+                    gridItemsIndexed(visibleItems, key = { _, item -> "grid_${item.id}" }) { idx, item ->
                         MediaGridCard(
                             item = item,
                             onTap = { onOpenMedia(items, idx) },
                             onFavorite = { onToggleFavorite(item.id) },
                             thumbnailLoader = thumbnailLoader
                         )
+                    }
+                    if (items.size > visibleItems.size) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                TextButton(onClick = { visibleLimit += 150 }) {
+                                    Text("Show more (${items.size - visibleItems.size} remaining)")
+                                }
+                            }
+                        }
                     }
                 }
             } else {
@@ -396,7 +416,7 @@ fun MediaCategoryScreen(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    itemsIndexed(items, key = { _, item -> item.id }) { idx, item ->
+                    itemsIndexed(visibleItems, key = { _, item -> item.id }) { idx, item ->
                         MediaTile(
                             item = item,
                             onTap = { onOpenMedia(items, idx) },
@@ -406,6 +426,18 @@ fun MediaCategoryScreen(
                             },
                             thumbnailLoader = thumbnailLoader
                         )
+                    }
+                    if (items.size > visibleItems.size) {
+                        item {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                TextButton(onClick = { visibleLimit += 150 }) {
+                                    Text("Show more (${items.size - visibleItems.size} remaining)")
+                                }
+                            }
+                        }
                     }
                 }
             }

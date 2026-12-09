@@ -69,26 +69,95 @@ object SubtitleParser {
         return cues
     }
 
+    private data class CueIndex(
+        val cues: List<SubtitleCue>,
+        val maxEndPrefix: LongArray,
+        val isSortedByStart: Boolean
+    )
+
+    @Volatile
+    private var cachedIndex: CueIndex? = null
+
+    private fun indexFor(cues: List<SubtitleCue>): CueIndex {
+        cachedIndex?.let { existing ->
+            if (existing.cues === cues && existing.maxEndPrefix.size == cues.size) {
+                return existing
+            }
+        }
+        val maxEnd = LongArray(cues.size)
+        var runningMax = Long.MIN_VALUE
+        var prevStart = Long.MIN_VALUE
+        var sorted = true
+        for (i in cues.indices) {
+            val cue = cues[i]
+            if (cue.startMs < prevStart) {
+                sorted = false
+            }
+            prevStart = cue.startMs
+            if (cue.endMs > runningMax) {
+                runningMax = cue.endMs
+            }
+            maxEnd[i] = runningMax
+        }
+        return CueIndex(cues = cues, maxEndPrefix = maxEnd, isSortedByStart = sorted).also {
+            cachedIndex = it
+        }
+    }
+
     fun subtitleCueAt(
         cues: List<SubtitleCue>,
         positionMs: Long,
         syncOffsetMs: Long = 0L
     ): SubtitleCue? {
+        if (cues.isEmpty()) return null
         val adjustedPos = positionMs - syncOffsetMs
         if (adjustedPos < 0L) return null
-        val active = mutableListOf<SubtitleCue>()
-        for (cue in cues) {
-            if (adjustedPos < cue.startMs) break
-            if (adjustedPos < cue.endMs) {
-                active.add(cue)
+
+        val index = indexFor(cues)
+        if (!index.isSortedByStart) {
+            val active = cues.filter { adjustedPos in it.startMs until it.endMs }
+                .sortedBy { it.startMs }
+            if (active.isEmpty()) return null
+            if (active.size == 1) return active.first()
+            return SubtitleCue(
+                startMs = active.minOf { it.startMs },
+                endMs = active.maxOf { it.endMs },
+                text = active.joinToString("\n") { it.text }
+            )
+        }
+
+        // Binary search for upper bound (first index where startMs > adjustedPos)
+        var lo = 0
+        var hi = cues.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (cues[mid].startMs <= adjustedPos) {
+                lo = mid + 1
+            } else {
+                hi = mid
             }
         }
-        if (active.isEmpty()) return null
-        if (active.size == 1) return active.first()
+        if (lo == 0) return null
+
+        val maxEndPrefix = index.maxEndPrefix
+        if (maxEndPrefix[lo - 1] <= adjustedPos) return null
+
+        val activeReverse = mutableListOf<SubtitleCue>()
+        var i = lo - 1
+        while (i >= 0 && maxEndPrefix[i] > adjustedPos) {
+            val cue = cues[i]
+            if (adjustedPos < cue.endMs) {
+                activeReverse.add(cue)
+            }
+            i--
+        }
+        if (activeReverse.isEmpty()) return null
+        if (activeReverse.size == 1) return activeReverse.first()
+        val ordered = activeReverse.asReversed()
         return SubtitleCue(
-            startMs = active.minOf { it.startMs },
-            endMs = active.maxOf { it.endMs },
-            text = active.joinToString("\n") { it.text }
+            startMs = ordered.minOf { it.startMs },
+            endMs = ordered.maxOf { it.endMs },
+            text = ordered.joinToString("\n") { it.text }
         )
     }
 }

@@ -107,7 +107,7 @@ fun StoragePermissionCard(
                 IconButton(
                     onClick = onDismiss,
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(48.dp)
                         .testTag("storage_permission_dismiss_button")
                 ) {
                     Icon(

@@ -457,6 +457,7 @@ class DeviceStorageScanner(
         if (!target.mkdir()) {
             throw IllegalStateException("Could not create folder \"$trimmed\".")
         }
+        AtomicFileOps.notifyMediaScanner(context, listOf(targetCanonical))
         target
     }
 
@@ -487,7 +488,9 @@ class DeviceStorageScanner(
         if (!target.renameTo(dest)) {
             throw IllegalStateException("Android denied renaming \"${target.name}\".")
         }
-        File(dest.canonicalPath)
+        val renamedFile = File(dest.canonicalPath)
+        AtomicFileOps.notifyMediaScanner(context, listOf(targetCanonical, renamedFile.path))
+        renamedFile
     }
 
     suspend fun copyFiles(sources: List<File>, destDir: File): FileOperationBatchResult = withContext(Dispatchers.IO) {
@@ -497,6 +500,7 @@ class DeviceStorageScanner(
         }
         var succeeded = 0
         val errors = mutableListOf<String>()
+        val changedPaths = mutableListOf<String>()
         for (src in sources) {
             currentCoroutineContext().ensureActive()
             try {
@@ -516,6 +520,7 @@ class DeviceStorageScanner(
                 } else {
                     copySingleFileStream(src, destTarget)
                 }
+                changedPaths.add(destTarget.canonicalPath)
                 succeeded++
             } catch (ce: CancellationException) {
                 throw ce
@@ -523,6 +528,7 @@ class DeviceStorageScanner(
                 errors.add("${src.name}: ${e.message ?: "copy failed"}")
             }
         }
+        AtomicFileOps.notifyMediaScanner(context, changedPaths)
         FileOperationBatchResult(succeeded, errors)
     }
 
@@ -533,6 +539,7 @@ class DeviceStorageScanner(
         }
         var succeeded = 0
         val errors = mutableListOf<String>()
+        val changedPaths = mutableListOf<String>()
         for (src in sources) {
             currentCoroutineContext().ensureActive()
             try {
@@ -552,15 +559,20 @@ class DeviceStorageScanner(
                 val destName = availableChildName(destDir, src.name)
                 val destTarget = File(destDir, destName)
                 if (src.renameTo(destTarget)) {
+                    changedPaths.add(srcCanonical)
+                    changedPaths.add(destTarget.canonicalPath)
                     succeeded++
                     continue
                 }
                 if (src.isDirectory) {
                     copyDirectoryRecursive(src, destTarget)
                     if (!src.deleteRecursively()) {
-                        errors.add("${src.name}: copied, but original could not be deleted")
+                        destTarget.deleteRecursively()
+                        errors.add("${src.name}: could not remove original folder")
                         continue
                     }
+                    changedPaths.add(srcCanonical)
+                    changedPaths.add(destTarget.canonicalPath)
                 } else {
                     val expectedSize = src.length()
                     copySingleFileStream(src, destTarget)
@@ -574,6 +586,8 @@ class DeviceStorageScanner(
                         errors.add("${src.name}: could not remove original file")
                         continue
                     }
+                    changedPaths.add(srcCanonical)
+                    changedPaths.add(destTarget.canonicalPath)
                 }
                 succeeded++
             } catch (ce: CancellationException) {
@@ -582,12 +596,14 @@ class DeviceStorageScanner(
                 errors.add("${src.name}: ${e.message ?: "move failed"}")
             }
         }
+        AtomicFileOps.notifyMediaScanner(context, changedPaths)
         FileOperationBatchResult(succeeded, errors)
     }
 
     suspend fun deleteFiles(targets: List<File>): FileOperationBatchResult = withContext(Dispatchers.IO) {
         var succeeded = 0
         val errors = mutableListOf<String>()
+        val deletedPaths = mutableListOf<String>()
         for (target in targets) {
             currentCoroutineContext().ensureActive()
             try {
@@ -598,6 +614,7 @@ class DeviceStorageScanner(
                 }
                 val deleted = if (target.isDirectory) target.deleteRecursively() else target.delete()
                 if (deleted) {
+                    deletedPaths.add(canonical)
                     succeeded++
                 } else {
                     errors.add("${target.name}: deletion denied or file is in use")
@@ -606,6 +623,7 @@ class DeviceStorageScanner(
                 errors.add("${target.name}: ${e.message ?: "delete failed"}")
             }
         }
+        AtomicFileOps.notifyMediaScanner(context, deletedPaths)
         FileOperationBatchResult(succeeded, errors)
     }
 
@@ -623,11 +641,7 @@ class DeviceStorageScanner(
                     output.fd.sync()
                 }
             }
-            if (dest.exists()) dest.delete()
-            if (!temp.renameTo(dest)) {
-                temp.copyTo(dest, overwrite = true)
-                temp.delete()
-            }
+            AtomicFileOps.replaceTargetWithTemp(temp, dest)
         } catch (e: Exception) {
             temp.delete()
             throw e
@@ -703,8 +717,8 @@ class DeviceStorageScanner(
 
     private fun readIndexPayload(): DiscoveredIndexPayload? {
         return try {
-            if (!indexCacheFile.exists()) return null
-            json.decodeFromString<DiscoveredIndexPayload>(indexCacheFile.readText())
+            val raw = AtomicFileOps.readTextWithBackupFallback(indexCacheFile) ?: return null
+            json.decodeFromString<DiscoveredIndexPayload>(raw)
         } catch (_: Exception) {
             null
         }
@@ -712,13 +726,7 @@ class DeviceStorageScanner(
 
     private fun saveIndexPayload(payload: DiscoveredIndexPayload) {
         try {
-            val tmp = File(context.filesDir, "$INDEX_FILE_NAME.tmp")
-            tmp.writeText(json.encodeToString(payload))
-            if (indexCacheFile.exists()) indexCacheFile.delete()
-            if (!tmp.renameTo(indexCacheFile)) {
-                tmp.copyTo(indexCacheFile, overwrite = true)
-                tmp.delete()
-            }
+            AtomicFileOps.writeTextAtomically(indexCacheFile, json.encodeToString(payload))
         } catch (_: Exception) {
         }
     }

@@ -7,6 +7,7 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -73,18 +74,28 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.model.FileEntry
 import com.example.ui.theme.JetBrainsMonoFamily
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+private class PdfRenderSession(
+    val pfd: ParcelFileDescriptor,
+    val renderer: PdfRenderer,
+    @Volatile var closed: Boolean = false
+)
 
 @Composable
 fun PdfViewerScreen(
@@ -97,15 +108,22 @@ fun PdfViewerScreen(
     val scope = rememberCoroutineScope()
     val renderMutex = remember { Mutex() }
 
-    var pfd by remember { mutableStateOf<ParcelFileDescriptor?>(null) }
-    var renderer by remember { mutableStateOf<PdfRenderer?>(null) }
-    var pageCount by remember { mutableIntStateOf(0) }
+    var session by remember(uri) { mutableStateOf<PdfRenderSession?>(null) }
+    var pageCount by remember(uri) { mutableIntStateOf(0) }
     var currentPage by remember(entry.id) { mutableIntStateOf(entry.lastPdfPage.coerceAtLeast(0)) }
     var bookmarks by remember(entry.id) { mutableStateOf(entry.pdfBookmarks) }
-    var loadError by remember { mutableStateOf<String?>(null) }
-    var pageBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var renderingPage by remember { mutableStateOf(true) }
+    var loadError by remember(uri) { mutableStateOf<String?>(null) }
+    var pageBitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
+    var renderingPage by remember(uri) { mutableStateOf(true) }
 
+    val pageBitmapCache = remember(uri) {
+        object : LruCache<Int, Bitmap>(16 * 1024) { // 16 MB (in KB)
+            override fun sizeOf(key: Int, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+        }
+    }
+    val thumbBitmapCache = remember(uri) { LruCache<Int, Bitmap>(32) }
+
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
@@ -124,65 +142,138 @@ fun PdfViewerScreen(
         onClose()
     }
 
+    var isDisposedForUri by remember(uri) { mutableStateOf(false) }
+
     DisposableEffect(uri) {
-        var localPfd: ParcelFileDescriptor? = null
-        var localRenderer: PdfRenderer? = null
-        try {
-            localPfd = context.contentResolver.openFileDescriptor(uri, "r")
-            if (localPfd == null) {
-                loadError = "Cannot open this PDF file."
-            } else {
-                localRenderer = PdfRenderer(localPfd)
-                pageCount = localRenderer.pageCount
-                if (pageCount <= 0) {
-                    loadError = "This PDF document has no pages."
-                } else {
-                    if (currentPage >= pageCount) currentPage = 0
-                    pfd = localPfd
-                    renderer = localRenderer
+        isDisposedForUri = false
+        onDispose {
+            isDisposedForUri = true
+            onSaveReadingState(currentPage, bookmarks)
+            pageBitmapCache.evictAll()
+            thumbBitmapCache.evictAll()
+            val toClose = session
+            session = null
+            if (toClose != null) {
+                CoroutineScope(Dispatchers.IO).launch {
+                    renderMutex.withLock {
+                        toClose.closed = true
+                        try { toClose.renderer.close() } catch (_: Exception) {}
+                        try { toClose.pfd.close() } catch (_: Exception) {}
+                    }
                 }
             }
-        } catch (e: Exception) {
-            loadError = e.message ?: "This PDF could not be rendered (it may be password-protected or corrupted)."
-            try { localRenderer?.close() } catch (_: Exception) {}
-            try { localPfd?.close() } catch (_: Exception) {}
-        }
-
-        onDispose {
-            onSaveReadingState(currentPage, bookmarks)
-            try { localRenderer?.close() } catch (_: Exception) {}
-            try { localPfd?.close() } catch (_: Exception) {}
         }
     }
 
-    LaunchedEffect(renderer, currentPage) {
-        val activeRenderer = renderer ?: return@LaunchedEffect
-        if (currentPage !in 0 until pageCount) return@LaunchedEffect
+    LaunchedEffect(uri) {
         renderingPage = true
+        loadError = null
+        val opened = withContext(Dispatchers.IO) {
+            renderMutex.withLock {
+                if (isDisposedForUri) return@withLock Result.success(null)
+                var localPfd: ParcelFileDescriptor? = null
+                var localRenderer: PdfRenderer? = null
+                try {
+                    localPfd = context.contentResolver.openFileDescriptor(uri, "r")
+                    if (localPfd == null) {
+                        Result.failure(IllegalStateException("Cannot open this PDF file."))
+                    } else {
+                        localRenderer = PdfRenderer(localPfd)
+                        val count = localRenderer.pageCount
+                        if (count <= 0) {
+                            try { localRenderer.close() } catch (_: Exception) {}
+                            try { localPfd.close() } catch (_: Exception) {}
+                            Result.failure(IllegalStateException("This PDF document has no pages."))
+                        } else {
+                            Result.success(PdfRenderSession(localPfd, localRenderer))
+                        }
+                    }
+                } catch (e: Exception) {
+                    try { localRenderer?.close() } catch (_: Exception) {}
+                    try { localPfd?.close() } catch (_: Exception) {}
+                    Result.failure(
+                        IllegalStateException(
+                            e.message ?: "This PDF could not be rendered (it may be password-protected or corrupted)."
+                        )
+                    )
+                }
+            }
+        }
+        opened.onSuccess { newSession ->
+            if (newSession == null) return@onSuccess
+            if (isDisposedForUri) {
+                CoroutineScope(Dispatchers.IO).launch {
+                    renderMutex.withLock {
+                        newSession.closed = true
+                        try { newSession.renderer.close() } catch (_: Exception) {}
+                        try { newSession.pfd.close() } catch (_: Exception) {}
+                    }
+                }
+                return@onSuccess
+            }
+            val count = newSession.renderer.pageCount
+            pageCount = count
+            if (currentPage >= count) currentPage = 0
+            session = newSession
+        }.onFailure { err ->
+            loadError = err.message ?: "Cannot open PDF."
+            renderingPage = false
+        }
+    }
+
+    LaunchedEffect(currentPage, bookmarks, pageCount) {
+        if (pageCount <= 0) return@LaunchedEffect
+        delay(400L)
+        onSaveReadingState(currentPage, bookmarks)
+    }
+
+    LaunchedEffect(session, currentPage) {
+        val activeSession = session ?: return@LaunchedEffect
+        if (activeSession.closed || currentPage !in 0 until pageCount) return@LaunchedEffect
         scale = 1f
         offsetX = 0f
         offsetY = 0f
+
+        pageBitmapCache.get(currentPage)?.let { cached ->
+            pageBitmap = cached
+            renderingPage = false
+            return@LaunchedEffect
+        }
+
+        renderingPage = true
         val bmp = withContext(Dispatchers.IO) {
             renderMutex.withLock {
+                if (activeSession.closed) return@withLock null
                 try {
-                    activeRenderer.openPage(currentPage).use { page ->
+                    activeSession.renderer.openPage(currentPage).use { page ->
                         val maxDim = 1800
                         val aspect = if (page.width > 0) page.height.toFloat() / page.width.toFloat() else 1.4f
                         val width = (page.width * 2).coerceIn(600, maxDim)
                         val height = (width * aspect).toInt().coerceIn(400, 2600)
-                        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                        Canvas(bitmap).drawColor(Color.WHITE)
-                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        bitmap
+                        try {
+                            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                            Canvas(bitmap).drawColor(Color.WHITE)
+                            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            bitmap
+                        } catch (_: OutOfMemoryError) {
+                            val fallbackW = (width / 2).coerceAtLeast(320)
+                            val fallbackH = (height / 2).coerceAtLeast(320)
+                            val bitmap = Bitmap.createBitmap(fallbackW, fallbackH, Bitmap.Config.RGB_565)
+                            Canvas(bitmap).drawColor(Color.WHITE)
+                            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            bitmap
+                        }
                     }
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                     null
                 }
             }
         }
+        if (bmp != null) {
+            pageBitmapCache.put(currentPage, bmp)
+        }
         pageBitmap = bmp
         renderingPage = false
-        onSaveReadingState(currentPage, bookmarks)
     }
 
     fun runPdfTextSearch(query: String) {
@@ -197,15 +288,17 @@ fun PdfViewerScreen(
             searchNotice = "In-PDF text search requires Android 15 or newer. Page navigation and bookmarks remain available."
             return
         }
-        val activeRenderer = renderer ?: return
+        val activeSession = session ?: return
         scope.launch {
             searchNotice = "Searching…"
             val matches = withContext(Dispatchers.IO) {
                 renderMutex.withLock {
+                    if (activeSession.closed) return@withLock emptyList()
                     val found = mutableListOf<Int>()
                     for (idx in 0 until pageCount) {
+                        if (activeSession.closed) break
                         try {
-                            activeRenderer.openPage(idx).use { page ->
+                            activeSession.renderer.openPage(idx).use { page ->
                                 if (Build.VERSION.SDK_INT >= 35) {
                                     val hits = page.searchText(q)
                                     if (hits.isNotEmpty()) found.add(idx)
@@ -373,6 +466,7 @@ fun PdfViewerScreen(
                 .weight(1f)
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.background)
+                .onSizeChanged { viewportSize = it }
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onDoubleTap = {
@@ -394,8 +488,10 @@ fun PdfViewerScreen(
                         val nextScale = (scale * zoom).coerceIn(1f, 4f)
                         scale = nextScale
                         if (nextScale > 1f) {
-                            offsetX += pan.x
-                            offsetY += pan.y
+                            val maxX = (viewportSize.width * (nextScale - 1f) / 2f).coerceAtLeast(0f)
+                            val maxY = (viewportSize.height * (nextScale - 1f) / 2f).coerceAtLeast(0f)
+                            offsetX = (offsetX + pan.x).coerceIn(-maxX, maxX)
+                            offsetY = (offsetY + pan.y).coerceIn(-maxY, maxY)
                         } else {
                             offsetX = 0f
                             offsetY = 0f
@@ -456,15 +552,17 @@ fun PdfViewerScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                    if (showThumbnails && renderer != null) {
+                    val activeSession = session
+                    if (showThumbnails && activeSession != null) {
                         LazyRow(
                             contentPadding = PaddingValues(vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             items((0 until pageCount).toList(), key = { it }) { pageIdx ->
                                 PdfThumbnailCell(
-                                    renderer = renderer!!,
+                                    session = activeSession,
                                     renderMutex = renderMutex,
+                                    thumbCache = thumbBitmapCache,
                                     pageIndex = pageIdx,
                                     selected = pageIdx == currentPage,
                                     onClick = { currentPage = pageIdx }
@@ -558,30 +656,37 @@ fun PdfViewerScreen(
 
 @Composable
 private fun PdfThumbnailCell(
-    renderer: PdfRenderer,
+    session: PdfRenderSession,
     renderMutex: Mutex,
+    thumbCache: LruCache<Int, Bitmap>,
     pageIndex: Int,
     selected: Boolean,
     onClick: () -> Unit
 ) {
-    var bmp by remember(pageIndex) { mutableStateOf<Bitmap?>(null) }
+    var bmp by remember(session, pageIndex) { mutableStateOf(thumbCache.get(pageIndex)) }
 
-    LaunchedEffect(renderer, pageIndex) {
-        bmp = withContext(Dispatchers.IO) {
+    LaunchedEffect(session, pageIndex) {
+        if (bmp != null || session.closed) return@LaunchedEffect
+        val rendered = withContext(Dispatchers.IO) {
             renderMutex.withLock {
+                if (session.closed) return@withLock null
                 try {
-                    renderer.openPage(pageIndex).use { page ->
+                    session.renderer.openPage(pageIndex).use { page ->
                         val w = 96
                         val h = ((page.height.toFloat() / page.width.coerceAtLeast(1)) * w).toInt().coerceIn(72, 160)
-                        val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                        val b = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565)
                         Canvas(b).drawColor(Color.WHITE)
                         page.render(b, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                         b
                     }
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                     null
                 }
             }
+        }
+        if (rendered != null) {
+            thumbCache.put(pageIndex, rendered)
+            bmp = rendered
         }
     }
 

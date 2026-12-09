@@ -3,8 +3,11 @@ package com.example
 import android.app.Application
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.ArchiveManager
+import com.example.data.AtomicFileOps
 import com.example.data.LibraryRepository
 import com.example.data.MediaStorage
+import com.example.model.ArchiveConflictStrategy
 import com.example.model.FileLayoutMode
 import com.example.model.MediaSort
 import com.example.model.ROOT_FOLDER_ID
@@ -22,6 +25,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -197,5 +202,77 @@ class LibraryRepositoryRobolectricTest {
         assertEquals(120, summary.importedCount)
         assertEquals(120, repo.state.value.items.size)
         assertTrue("Batch import of 120 items took too long: ${elapsedMs}ms", elapsedMs < 15_000L)
+    }
+
+    @Test
+    fun atomicFileOpsRecoversBackupAndPreservesTargetIntegrity() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val target = File(context.cacheDir, "atomic_test_${System.nanoTime()}.json")
+        val bak = File(target.parentFile, "${target.name}.bak")
+        val missingTemp = File(target.parentFile, "${target.name}.missing.tmp")
+        try {
+            AtomicFileOps.writeTextAtomically(target, "first_payload")
+            assertEquals("first_payload", AtomicFileOps.readTextWithBackupFallback(target))
+
+            // Second write leaves primary with new payload and cleans up .bak
+            AtomicFileOps.writeTextAtomically(target, "second_payload")
+            assertEquals("second_payload", AtomicFileOps.readTextWithBackupFallback(target))
+            assertFalse(bak.exists())
+
+            // Failed replacement with missing temp must leave existing target untouched
+            var threwOnMissingTemp = false
+            try {
+                AtomicFileOps.replaceTargetWithTemp(missingTemp, target)
+            } catch (_: IllegalStateException) {
+                threwOnMissingTemp = true
+            }
+            assertTrue(threwOnMissingTemp)
+            assertEquals("second_payload", target.readText())
+
+            // Interrupted swap (primary missing/empty while .bak holds previous commit) recovers cleanly
+            assertTrue(target.delete())
+            bak.writeText("recovered_backup_payload")
+            assertEquals("recovered_backup_payload", AtomicFileOps.readTextWithBackupFallback(target))
+        } finally {
+            target.delete()
+            bak.delete()
+            missingTemp.delete()
+        }
+    }
+
+    @Test
+    fun archiveManagerRejectsSuspiciousCompressionRatioZipBomb() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val archiveManager = ArchiveManager(context)
+
+        val zipBombFile = File(context.cacheDir, "bomb_test_${System.nanoTime()}.zip")
+        val extractDir = File(context.cacheDir, "bomb_extract_${System.nanoTime()}").apply { mkdirs() }
+        try {
+            ZipOutputStream(zipBombFile.outputStream().buffered()).use { zos ->
+                zos.putNextEntry(ZipEntry("huge_zeros.bin"))
+                val zeros = ByteArray(64 * 1024)
+                // 18 MB of zeros compresses to ~20 KB (> 900:1 ratio)
+                repeat(288) {
+                    zos.write(zeros)
+                }
+                zos.closeEntry()
+            }
+
+            var rejected = false
+            try {
+                archiveManager.extractZipToDirectory(
+                    uri = Uri.fromFile(zipBombFile),
+                    destDir = extractDir,
+                    conflictStrategy = ArchiveConflictStrategy.RENAME
+                )
+            } catch (e: SecurityException) {
+                rejected = e.message?.contains("ratio", ignoreCase = true) == true
+            }
+            assertTrue("Expected ArchiveManager to reject suspicious compression ratio", rejected)
+            assertFalse(File(extractDir, "huge_zeros.bin").exists())
+        } finally {
+            zipBombFile.delete()
+            extractDir.deleteRecursively()
+        }
     }
 }

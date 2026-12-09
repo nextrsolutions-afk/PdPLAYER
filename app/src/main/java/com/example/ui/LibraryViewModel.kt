@@ -46,8 +46,11 @@ import com.example.model.ViewerCapability
 import com.example.player.PlaybackErrorMapper
 import com.example.player.PlaybackService
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -125,6 +128,8 @@ class LibraryViewModel internal constructor(
     private val _controllerFlow = MutableStateFlow<MediaController?>(null)
     val controllerFlow: StateFlow<MediaController?> = _controllerFlow.asStateFlow()
 
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var playbackRequestToken = 0L
     private var tickerJob: Job? = null
     private var activeImportJob: Job? = null
     private var deviceScanJob: Job? = null
@@ -138,7 +143,11 @@ class LibraryViewModel internal constructor(
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _playerState.value = _playerState.value.copy(isPlaying = isPlaying)
-            if (!isPlaying) {
+            if (isPlaying) {
+                if (tickerJob?.isActive != true) {
+                    startPositionTicker()
+                }
+            } else {
                 persistCurrentPosition(force = true)
             }
         }
@@ -599,41 +608,8 @@ class LibraryViewModel internal constructor(
             return
         }
 
-        val uri = repository.resolveFileUri(entry)
         val typeInfo = FileTypeRegistry.classify(entry.name, entry.mimeType)
         when (typeInfo.viewerCapability) {
-            ViewerCapability.IN_APP_PDF -> {
-                if (uri == null) {
-                    showToast("This PDF file is no longer accessible.")
-                } else {
-                    viewModelScope.launch { repository.recordOpened(entry.id) }
-                    fileTools.openViewer(ActiveFileViewer.Pdf(entry, uri))
-                }
-            }
-            ViewerCapability.IN_APP_IMAGE -> {
-                if (uri == null) {
-                    showToast("This image file is no longer accessible.")
-                } else {
-                    viewModelScope.launch { repository.recordOpened(entry.id) }
-                    fileTools.openViewer(ActiveFileViewer.Image(entry, uri))
-                }
-            }
-            ViewerCapability.IN_APP_TEXT -> {
-                if (uri == null) {
-                    showToast("This document is no longer accessible.")
-                } else {
-                    viewModelScope.launch { repository.recordOpened(entry.id) }
-                    fileTools.openViewer(ActiveFileViewer.Text(entry, uri, isRtf = typeInfo.extension == "rtf"))
-                }
-            }
-            ViewerCapability.IN_APP_ARCHIVE -> {
-                if (uri == null) {
-                    showToast("This archive is no longer accessible.")
-                } else {
-                    viewModelScope.launch { repository.recordOpened(entry.id) }
-                    fileTools.openViewer(ActiveFileViewer.Archive(entry, uri, entry.name))
-                }
-            }
             ViewerCapability.IN_APP_APK_INFO -> {
                 viewModelScope.launch {
                     val info = withContext(Dispatchers.IO) {
@@ -646,8 +622,51 @@ class LibraryViewModel internal constructor(
                 }
             }
             ViewerCapability.IN_APP_MEDIA -> {}
-            ViewerCapability.EXTERNAL_ONLY -> {
-                fileTools.openViewer(ActiveFileViewer.ExternalFallback(entry, uri))
+            else -> {
+                viewModelScope.launch {
+                    val uri = withContext(Dispatchers.IO) { repository.resolveFileUri(entry) }
+                    when (typeInfo.viewerCapability) {
+                        ViewerCapability.IN_APP_PDF -> {
+                            if (uri == null) {
+                                showToast("This PDF file is no longer accessible.")
+                            } else {
+                                repository.recordOpened(entry.id)
+                                fileTools.openViewer(ActiveFileViewer.Pdf(entry, uri))
+                            }
+                        }
+                        ViewerCapability.IN_APP_IMAGE -> {
+                            if (uri == null) {
+                                showToast("This image file is no longer accessible.")
+                            } else {
+                                repository.recordOpened(entry.id)
+                                fileTools.openViewer(ActiveFileViewer.Image(entry, uri))
+                            }
+                        }
+                        ViewerCapability.IN_APP_TEXT -> {
+                            if (uri == null) {
+                                showToast("This document is no longer accessible.")
+                            } else {
+                                repository.recordOpened(entry.id)
+                                fileTools.openViewer(
+                                    ActiveFileViewer.Text(entry, uri, isRtf = typeInfo.extension == "rtf")
+                                )
+                            }
+                        }
+                        ViewerCapability.IN_APP_ARCHIVE -> {
+                            if (uri == null) {
+                                showToast("This archive is no longer accessible.")
+                            } else {
+                                repository.recordOpened(entry.id)
+                                fileTools.openViewer(ActiveFileViewer.Archive(entry, uri, entry.name))
+                            }
+                        }
+                        ViewerCapability.EXTERNAL_ONLY -> {
+                            fileTools.openViewer(ActiveFileViewer.ExternalFallback(entry, uri))
+                        }
+                        ViewerCapability.IN_APP_APK_INFO,
+                        ViewerCapability.IN_APP_MEDIA -> {}
+                    }
+                }
             }
         }
     }
@@ -684,6 +703,7 @@ class LibraryViewModel internal constructor(
     fun openPlayer(queue: List<MediaItem>, startIndex: Int) {
         if (queue.isEmpty()) return
         val safeIndex = startIndex.coerceIn(0, queue.lastIndex)
+        playbackRequestToken++
         val controller = _controllerFlow.value
         if (controller == null) {
             val startItem = queue[safeIndex]
@@ -716,83 +736,17 @@ class LibraryViewModel internal constructor(
         queue: List<MediaItem>,
         safeIndex: Int
     ) {
-
+        val requestToken = ++playbackRequestToken
         val prefs = libraryState.value.preferences
-        val resolvedMediaItems = mutableListOf<Media3Item>()
-        val validQueue = mutableListOf<MediaItem>()
-        var adjustedStartIndex = 0
-
-        for ((idx, item) in queue.withIndex()) {
-            val uri = repository.resolvePlayableUri(item)
-            if (uri != null) {
-                if (idx == safeIndex) adjustedStartIndex = validQueue.size
-                validQueue.add(item)
-                val extras = Bundle().apply {
-                    putString(
-                        PlaybackService.EXTRA_MEDIA_KIND,
-                        if (item.kind == MediaKind.VIDEO) PlaybackService.KIND_VIDEO else PlaybackService.KIND_AUDIO
-                    )
-                }
-                val artworkUri = if (prefs.thumbnailsEnabled) {
-                    repository.thumbnailCache.artworkUriIfCached(item.id)
-                } else {
-                    null
-                }
-                resolvedMediaItems.add(
-                    Media3Item.Builder()
-                        .setMediaId(item.id)
-                        .setUri(uri)
-                        .setMediaMetadata(
-                            MediaMetadata.Builder()
-                                .setTitle(item.displayTitle)
-                                .setArtist(item.artist ?: if (item.kind == MediaKind.AUDIO) "Unknown Artist" else null)
-                                .setAlbumTitle(item.album ?: "PD PLAYER")
-                                .setArtworkUri(artworkUri)
-                                .setExtras(extras)
-                                .build()
-                        )
-                        .build()
-                )
-            }
-        }
-
-        if (validQueue.isEmpty()) {
-            val target = queue[safeIndex]
-            _playerState.value = PlayerUiState(
-                isOpen = true,
-                queue = listOf(target),
-                currentIndex = 0,
-                isLoading = false,
-                errorMessage = if (target.isLinkedExternal) {
-                    "Permission to this external folder file was revoked or the file was moved."
-                } else {
-                    "This media file is no longer available in local storage."
-                }
-            )
-            return
-        }
-
-        val startItem = validQueue[adjustedStartIndex]
-        val resumeAt = if (prefs.autoResume) {
-            PlaybackGestures.resumePositionForMedia(startItem.resumeMs, startItem.durationMs)
-        } else {
-            null
-        }
-        pendingResumeSeekMs = resumeAt
-
-        val appliedSpeed = _playerState.value.speed
-        controller.setMediaItems(resolvedMediaItems, adjustedStartIndex, resumeAt ?: 0L)
-        controller.setPlaybackSpeed(appliedSpeed)
-        controller.prepare()
-        controller.play()
+        val requestedStart = queue[safeIndex]
 
         _playerState.value = _playerState.value.copy(
             isOpen = true,
-            queue = validQueue,
-            currentIndex = adjustedStartIndex,
+            queue = queue,
+            currentIndex = safeIndex,
             isLoading = true,
-            positionMs = resumeAt ?: 0L,
-            durationMs = startItem.durationMs,
+            positionMs = 0L,
+            durationMs = requestedStart.durationMs,
             audioTracks = emptyList(),
             subtitleTracks = emptyList(),
             externalSubtitles = emptyList(),
@@ -803,18 +757,109 @@ class LibraryViewModel internal constructor(
         )
 
         viewModelScope.launch {
+            val resolution = withContext(Dispatchers.IO) {
+                val resolvedMediaItems = mutableListOf<Media3Item>()
+                val validQueue = mutableListOf<MediaItem>()
+                var adjustedStartIndex = 0
+
+                for ((idx, item) in queue.withIndex()) {
+                    val uri = repository.resolvePlayableUri(item)
+                    if (uri != null) {
+                        if (idx == safeIndex) adjustedStartIndex = validQueue.size
+                        validQueue.add(item)
+                        val extras = Bundle().apply {
+                            putString(
+                                PlaybackService.EXTRA_MEDIA_KIND,
+                                if (item.kind == MediaKind.VIDEO) PlaybackService.KIND_VIDEO else PlaybackService.KIND_AUDIO
+                            )
+                        }
+                        val artworkUri = if (prefs.thumbnailsEnabled) {
+                            repository.thumbnailCache.artworkUriIfCached(item.id)
+                        } else {
+                            null
+                        }
+                        resolvedMediaItems.add(
+                            Media3Item.Builder()
+                                .setMediaId(item.id)
+                                .setUri(uri)
+                                .setMediaMetadata(
+                                    MediaMetadata.Builder()
+                                        .setTitle(item.displayTitle)
+                                        .setArtist(item.artist ?: if (item.kind == MediaKind.AUDIO) "Unknown Artist" else null)
+                                        .setAlbumTitle(item.album ?: "PD PLAYER")
+                                        .setArtworkUri(artworkUri)
+                                        .setExtras(extras)
+                                        .build()
+                                )
+                                .build()
+                        )
+                    }
+                }
+                Triple(resolvedMediaItems, validQueue, adjustedStartIndex)
+            }
+
+            if (requestToken != playbackRequestToken) return@launch
+            val (resolvedMediaItems, validQueue, adjustedStartIndex) = resolution
+
+            if (validQueue.isEmpty()) {
+                val target = queue[safeIndex]
+                _playerState.value = PlayerUiState(
+                    isOpen = true,
+                    queue = listOf(target),
+                    currentIndex = 0,
+                    isLoading = false,
+                    errorMessage = if (target.isLinkedExternal) {
+                        "Permission to this external folder file was revoked or the file was moved."
+                    } else {
+                        "This media file is no longer available in local storage."
+                    }
+                )
+                return@launch
+            }
+
+            val startItem = validQueue[adjustedStartIndex]
+            val resumeAt = if (prefs.autoResume) {
+                PlaybackGestures.resumePositionForMedia(startItem.resumeMs, startItem.durationMs)
+            } else {
+                null
+            }
+            pendingResumeSeekMs = resumeAt
+
+            val appliedSpeed = _playerState.value.speed
+            controller.setMediaItems(resolvedMediaItems, adjustedStartIndex, resumeAt ?: 0L)
+            controller.setPlaybackSpeed(appliedSpeed)
+            controller.prepare()
+            controller.play()
+
+            _playerState.value = _playerState.value.copy(
+                isOpen = true,
+                queue = validQueue,
+                currentIndex = adjustedStartIndex,
+                isLoading = true,
+                positionMs = resumeAt ?: 0L,
+                durationMs = startItem.durationMs,
+                audioTracks = emptyList(),
+                subtitleTracks = emptyList(),
+                externalSubtitles = emptyList(),
+                externalSubtitleName = null,
+                subtitleOffsetMs = 0L,
+                activeSubtitleText = null,
+                errorMessage = null
+            )
+
             repository.recordOpened(startItem.id, startItem.durationMs)
+            startPositionTicker()
         }
-        startPositionTicker()
     }
 
     fun closePlayer(stopPlayback: Boolean = true) {
         pendingPlayRequest = null
+        playbackRequestToken++
         persistCurrentPosition(force = true)
-        tickerJob?.cancel()
-        tickerJob = null
         val forceStop = stopPlayback || !libraryState.value.preferences.backgroundAudioEnabled
         if (forceStop) {
+            tickerJob?.cancel()
+            tickerJob = null
             _controllerFlow.value?.pause()
         }
         _playerState.value = _playerState.value.copy(isOpen = false)
@@ -969,7 +1014,7 @@ class LibraryViewModel internal constructor(
                         if (total > SubtitleParser.MAX_SUBTITLE_BYTES) {
                             throw IllegalStateException("Subtitle file is larger than 5 MB.")
                         }
-                        String(bytes, 0, total, Charsets.UTF_8)
+                        DocumentHelper.decodeBytes(bytes.copyOf(total)).first
                     } ?: throw IllegalStateException("Cannot read subtitle file.")
                 }
                 val cues = SubtitleParser.parseSubtitleCues(text)
@@ -1073,11 +1118,14 @@ class LibraryViewModel internal constructor(
         tickerJob = viewModelScope.launch {
             while (isActive) {
                 val controller = _controllerFlow.value
-                if (controller != null && _playerState.value.isOpen) {
+                val playerUi = _playerState.value
+                if (controller != null && (playerUi.isOpen || controller.isPlaying)) {
                     val pos = controller.currentPosition.coerceAtLeast(0L)
                     val dur = controller.duration.takeIf { it != C.TIME_UNSET && it > 0L }
-                        ?: _playerState.value.durationMs
-                    updateSubtitleCue(pos)
+                        ?: playerUi.durationMs
+                    if (playerUi.isOpen) {
+                        updateSubtitleCue(pos)
+                    }
                     _playerState.value = _playerState.value.copy(
                         positionMs = pos,
                         durationMs = dur,
@@ -1109,13 +1157,15 @@ class LibraryViewModel internal constructor(
         val controller = _controllerFlow.value ?: return
         val item = _playerState.value.currentItem ?: return
         val pos = controller.currentPosition.coerceAtLeast(0L)
-        viewModelScope.launch {
+        persistScope.launch {
             repository.saveResumePosition(item.id, pos, force = force)
         }
     }
 
     override fun onCleared() {
-        persistCurrentPosition(force = true)
+        val controller = _controllerFlow.value
+        val item = _playerState.value.currentItem
+        val finalPos = controller?.currentPosition?.coerceAtLeast(0L)
         tickerJob?.cancel()
         activeImportJob?.cancel()
         deviceScanJob?.cancel()
@@ -1126,8 +1176,19 @@ class LibraryViewModel internal constructor(
             } catch (_: Exception) {
             }
         }
-        _controllerFlow.value?.removeListener(playerListener)
+        controller?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
+        if (item != null && finalPos != null) {
+            persistScope.launch {
+                try {
+                    repository.saveResumePosition(item.id, finalPos, force = true)
+                } finally {
+                    persistScope.cancel()
+                }
+            }
+        } else {
+            persistScope.cancel()
+        }
         super.onCleared()
     }
 }

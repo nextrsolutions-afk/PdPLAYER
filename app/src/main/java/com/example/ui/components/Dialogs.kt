@@ -35,6 +35,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -56,7 +57,9 @@ import com.example.model.formatBytes
 import com.example.model.formatDateTime
 import com.example.model.formatDuration
 import com.example.ui.theme.JetBrainsMonoFamily
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun TextPromptDialog(
@@ -493,8 +496,25 @@ fun FileEntryDetailsSheet(
                 }
             )
             if (entry.isDeviceFile) {
-                val pathFile = entry.deviceFilePath?.let { java.io.File(it) }
-                DetailLine("Access", if (pathFile?.canWrite() == true) "Read / Write" else "Read-only")
+                val canWrite by produceState<Boolean?>(initialValue = null, key1 = entry.deviceFilePath) {
+                    value = withContext(Dispatchers.IO) {
+                        entry.deviceFilePath?.let { path ->
+                            try {
+                                java.io.File(path).canWrite()
+                            } catch (_: Exception) {
+                                false
+                            }
+                        } ?: false
+                    }
+                }
+                DetailLine(
+                    "Access",
+                    when (canWrite) {
+                        true -> "Read / Write"
+                        false -> "Read-only"
+                        null -> "Checking…"
+                    }
+                )
             }
             DetailLine("Modified", formatDateTime(entry.modifiedAt.takeIf { it > 0L } ?: entry.addedAt))
             DetailLine("Created / Added", formatDateTime(entry.createdAt.takeIf { it > 0L } ?: entry.addedAt))

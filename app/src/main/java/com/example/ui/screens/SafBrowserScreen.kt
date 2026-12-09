@@ -68,7 +68,8 @@ fun SafBrowserScreen(
     onRenameNode: (SafDocumentNode, String) -> Unit,
     onDeleteNode: (SafDocumentNode) -> Unit,
     onImportToLibrary: (Uri) -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onOpenNode: (SafDocumentNode) -> Unit = { onImportToLibrary(Uri.parse(it.uriString)) }
 ) {
     BackHandler {
         if (state.breadcrumbs.size > 1) {
@@ -116,8 +117,10 @@ fun SafBrowserScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            IconButton(onClick = { showNewFolder = true }) {
-                Icon(Icons.Filled.CreateNewFolder, contentDescription = "New subfolder")
+            if (state.canCreateSubfolder) {
+                IconButton(onClick = { showNewFolder = true }) {
+                    Icon(Icons.Filled.CreateNewFolder, contentDescription = "New subfolder")
+                }
             }
             IconButton(onClick = onRefresh) {
                 Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
@@ -129,7 +132,7 @@ fun SafBrowserScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -145,7 +148,9 @@ fun SafBrowserScreen(
                             textDecoration = if (!isLast) TextDecoration.Underline else TextDecoration.None
                         ),
                         color = if (isLast) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.clickable { onNavigateBreadcrumb(idx) }
+                        modifier = Modifier
+                            .clickable { onNavigateBreadcrumb(idx) }
+                            .padding(horizontal = 4.dp, vertical = 8.dp)
                     )
                 }
             }
@@ -195,7 +200,7 @@ fun SafBrowserScreen(
                                     .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
                                     .clickable {
                                         if (node.isDirectory) onNavigateInto(node)
-                                        else onImportToLibrary(Uri.parse(node.uriString))
+                                        else onOpenNode(node)
                                     }
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically

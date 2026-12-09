@@ -142,14 +142,22 @@ fun ArchiveManagerScreen(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth())
+                if (prog.totalEntries > 0) {
+                    LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth())
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Extracting ${prog.processedEntries}/${prog.totalEntries}: ${prog.currentEntry}",
+                        text = if (prog.totalEntries > 0) {
+                            "Extracting ${prog.processedEntries}/${prog.totalEntries}: ${prog.currentEntry}"
+                        } else {
+                            "Extracting ${prog.processedEntries}: ${prog.currentEntry}"
+                        },
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

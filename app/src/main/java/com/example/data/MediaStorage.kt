@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import android.media.MediaMetadataRetriever
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
@@ -13,6 +14,144 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
+
+internal object AtomicFileOps {
+
+    fun writeTextAtomically(target: File, content: String) {
+        val parent = target.parentFile
+        if (parent != null && !parent.exists()) parent.mkdirs()
+        val temp = File(parent, "${target.name}.tmp")
+        try {
+            FileOutputStream(temp).use { out ->
+                out.write(content.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            replaceTargetWithTemp(temp, target)
+        } catch (e: Exception) {
+            temp.delete()
+            throw e
+        }
+    }
+
+    fun readTextWithBackupFallback(target: File): String? {
+        val backup = backupFileFor(target)
+        if (target.exists() && target.length() > 0L) {
+            try {
+                return target.readText()
+            } catch (_: Exception) {
+                // Fall back to backup file below
+            }
+        }
+        if (backup.exists() && backup.length() > 0L) {
+            return try {
+                backup.readText()
+            } catch (_: Exception) {
+                null
+            }
+        }
+        return null
+    }
+
+    fun replaceTargetWithTemp(temp: File, target: File) {
+        if (!temp.exists()) {
+            throw IllegalStateException("Temporary file ${temp.name} does not exist.")
+        }
+        if (!target.exists()) {
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = true)
+                temp.delete()
+            }
+            return
+        }
+
+        val backup = backupFileFor(target)
+        if (backup.exists()) backup.delete()
+
+        val renamedOldToBackup = target.renameTo(backup)
+        if (renamedOldToBackup) {
+            try {
+                if (!temp.renameTo(target)) {
+                    temp.copyTo(target, overwrite = true)
+                    temp.delete()
+                }
+                backup.delete()
+            } catch (e: Exception) {
+                if (target.exists()) target.delete()
+                backup.renameTo(target)
+                throw e
+            }
+        } else {
+            target.copyTo(backup, overwrite = true)
+            try {
+                temp.copyTo(target, overwrite = true)
+                temp.delete()
+                backup.delete()
+            } catch (e: Exception) {
+                try {
+                    backup.copyTo(target, overwrite = true)
+                } catch (_: Exception) {
+                }
+                backup.delete()
+                throw e
+            }
+        }
+    }
+
+    fun moveFileSafely(source: File, dest: File): Boolean {
+        if (!source.exists() || !source.isFile) return false
+        dest.parentFile?.let { if (!it.exists()) it.mkdirs() }
+        if (!dest.exists() && source.renameTo(dest)) {
+            return true
+        }
+        val expectedSize = source.length()
+        val staging = File(dest.parentFile, ".${dest.name}.move.tmp")
+        return try {
+            FileInputStream(source).use { input ->
+                FileOutputStream(staging).use { output ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        output.write(buf, 0, read)
+                    }
+                    output.fd.sync()
+                }
+            }
+            if (staging.length() != expectedSize) {
+                staging.delete()
+                return false
+            }
+            replaceTargetWithTemp(staging, dest)
+            if (!source.delete()) {
+                // Keep dest intact rather than dropping both copies, fail cleanly if source cannot be removed?
+                // Wait: if source still exists after copy+replace, both exist; caller can handle or retry delete.
+                return false
+            }
+            true
+        } catch (_: Exception) {
+            staging.delete()
+            false
+        }
+    }
+
+    fun notifyMediaScanner(context: Context, paths: Collection<String>) {
+        val valid = paths.filter { it.isNotBlank() }.distinct()
+        if (valid.isEmpty()) return
+        try {
+            MediaScannerConnection.scanFile(
+                context.applicationContext,
+                valid.toTypedArray(),
+                null,
+                null
+            )
+        } catch (_: Throwable) {
+            // Safe no-op in headless/test environments
+        }
+    }
+
+    private fun backupFileFor(target: File): File =
+        File(target.parentFile, "${target.name}.bak")
+}
 
 data class ExtractedMediaMetadata(
     val durationMs: Long = 0L,
@@ -371,11 +510,7 @@ class MediaStorage(private val context: Context) {
                 tempFile.delete()
                 throw IllegalStateException("Selected file is empty.")
             }
-            if (target.exists()) target.delete()
-            if (!tempFile.renameTo(target)) {
-                tempFile.copyTo(target, overwrite = true)
-                tempFile.delete()
-            }
+            AtomicFileOps.replaceTargetWithTemp(tempFile, target)
             val metadata = if (extractMediaMeta) {
                 extractMetadata(Uri.fromFile(target))
             } else {
@@ -389,7 +524,6 @@ class MediaStorage(private val context: Context) {
             )
         } catch (e: Exception) {
             tempFile.delete()
-            target.delete()
             throw e
         }
     }
@@ -404,11 +538,7 @@ class MediaStorage(private val context: Context) {
                 digest.update(bytes)
                 out.fd.sync()
             }
-            if (target.exists()) target.delete()
-            if (!tempFile.renameTo(target)) {
-                tempFile.copyTo(target, overwrite = true)
-                tempFile.delete()
-            }
+            AtomicFileOps.replaceTargetWithTemp(tempFile, target)
             val hash = digest.digest().joinToString("") { "%02x".format(it) }
             StoredFileResult(
                 sizeBytes = bytes.size.toLong(),
@@ -417,7 +547,6 @@ class MediaStorage(private val context: Context) {
             )
         } catch (e: Exception) {
             tempFile.delete()
-            target.delete()
             throw e
         }
     }
@@ -456,15 +585,7 @@ class MediaStorage(private val context: Context) {
             else -> return false
         }
         val dest = recycleFileFor(recycledName)
-        if (dest.exists()) dest.delete()
-        if (source.renameTo(dest)) return true
-        return try {
-            source.copyTo(dest, overwrite = true)
-            source.delete()
-            true
-        } catch (_: Exception) {
-            false
-        }
+        return AtomicFileOps.moveFileSafely(source, dest)
     }
 
     fun restoreFileFromRecycleBin(recycledName: String, targetStoredName: String): Boolean {
@@ -472,15 +593,7 @@ class MediaStorage(private val context: Context) {
         val src = recycleFileFor(recycledName)
         if (!src.exists() || !src.isFile) return false
         val dest = libraryFileFor(targetStoredName)
-        if (dest.exists()) dest.delete()
-        if (src.renameTo(dest)) return true
-        return try {
-            src.copyTo(dest, overwrite = true)
-            src.delete()
-            true
-        } catch (_: Exception) {
-            false
-        }
+        return AtomicFileOps.moveFileSafely(src, dest)
     }
 
     fun deleteRecycleFile(recycledName: String) {
@@ -502,7 +615,16 @@ class MediaStorage(private val context: Context) {
         var reclaimed = 0L
         listOf(mediaDir, libraryDir, recycleDir, context.filesDir).forEach { dir ->
             dir.listFiles()?.forEach { file ->
-                if (file.isFile && file.name.endsWith(".tmp")) {
+                if (file.isFile && (file.name.endsWith(".tmp") || file.name.endsWith(".bak"))) {
+                    reclaimed += file.length()
+                    file.delete()
+                }
+            }
+        }
+        val shareDir = File(context.cacheDir, "shared")
+        if (shareDir.exists()) {
+            shareDir.listFiles()?.forEach { file ->
+                if (file.isFile) {
                     reclaimed += file.length()
                     file.delete()
                 }
@@ -512,11 +634,15 @@ class MediaStorage(private val context: Context) {
     }
 
     fun tempFilesSizeBytes(): Long {
-        return listOf(mediaDir, libraryDir, recycleDir, context.filesDir).sumOf { dir ->
+        val baseTemp = listOf(mediaDir, libraryDir, recycleDir, context.filesDir).sumOf { dir ->
             dir.listFiles()
-                ?.filter { it.isFile && it.name.endsWith(".tmp") }
+                ?.filter { it.isFile && (it.name.endsWith(".tmp") || it.name.endsWith(".bak")) }
                 ?.sumOf { it.length() } ?: 0L
         }
+        val shareBytes = File(context.cacheDir, "shared").let { dir ->
+            if (dir.exists()) dir.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L else 0L
+        }
+        return baseTemp + shareBytes
     }
 
     fun totalPrivateBytes(): Long {

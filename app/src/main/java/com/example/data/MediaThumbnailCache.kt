@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.util.LruCache
 import com.example.model.MediaItem
 import com.example.model.MediaKind
@@ -50,16 +51,34 @@ class MediaThumbnailCache(private val context: Context) {
             extracted.recycle()
         }
 
+        val tempThumb = File(thumbDir, "${diskFile.name}.tmp")
         try {
-            FileOutputStream(diskFile).use { out ->
+            FileOutputStream(tempThumb).use { out ->
                 scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
             }
+            AtomicFileOps.replaceTargetWithTemp(tempThumb, diskFile)
+            trimDiskCacheIfNeeded()
         } catch (_: Exception) {
-            diskFile.delete()
+            tempThumb.delete()
         }
 
         memoryCache.put(item.id, scaled)
         scaled
+    }
+
+    private fun trimDiskCacheIfNeeded() {
+        val dir = thumbDir
+        val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") } ?: return
+        var total = files.sumOf { it.length() }
+        if (total <= MAX_DISK_BYTES) return
+        val oldestFirst = files.sortedBy { it.lastModified() }
+        for (f in oldestFirst) {
+            if (total <= TARGET_DISK_AFTER_TRIM_BYTES) break
+            val len = f.length()
+            if (f.delete()) {
+                total -= len
+            }
+        }
     }
 
     fun invalidate(itemId: String) {
@@ -100,8 +119,22 @@ class MediaThumbnailCache(private val context: Context) {
                 val picture = retriever.embeddedPicture ?: return null
                 decodeSampledBytes(picture, MAX_THUMB_DIMENSION)
             } else {
-                retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    retriever.getScaledFrameAtTime(
+                        1_000_000L,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        MAX_THUMB_DIMENSION,
+                        MAX_THUMB_DIMENSION
+                    ) ?: retriever.getScaledFrameAtTime(
+                        0L,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        MAX_THUMB_DIMENSION,
+                        MAX_THUMB_DIMENSION
+                    )
+                } else {
+                    retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                }
             }
         } catch (_: Exception) {
             null
@@ -144,6 +177,8 @@ class MediaThumbnailCache(private val context: Context) {
 
     companion object {
         private const val MAX_MEMORY_BYTES = 16 * 1024 * 1024
+        private const val MAX_DISK_BYTES = 64L * 1024L * 1024L
+        private const val TARGET_DISK_AFTER_TRIM_BYTES = 48L * 1024L * 1024L
         private const val MAX_THUMB_DIMENSION = 320
     }
 }

@@ -447,7 +447,7 @@ fun MediaGridCard(
             if (!selectionMode) {
                 IconButton(
                     onClick = onFavorite,
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         imageVector = if (item.favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,

@@ -44,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -108,14 +109,24 @@ fun TextViewerScreen(
         }
     }
 
-    val lines = remember(loaded) {
-        loaded?.text?.split('\n') ?: emptyList()
+    val lines by produceState<List<String>>(initialValue = emptyList(), key1 = loaded) {
+        val text = loaded?.text
+        value = if (text == null) {
+            emptyList()
+        } else {
+            withContext(Dispatchers.Default) { text.split('\n') }
+        }
     }
 
-    val matchingLineIndices = remember(lines, query) {
-        if (query.isBlank()) emptyList()
-        else lines.mapIndexedNotNull { index, line ->
-            if (line.contains(query, ignoreCase = true)) index else null
+    val matchingLineIndices by produceState<List<Int>>(initialValue = emptyList(), key1 = lines, key2 = query) {
+        value = if (query.isBlank() || lines.isEmpty()) {
+            emptyList()
+        } else {
+            withContext(Dispatchers.Default) {
+                lines.mapIndexedNotNull { index, line ->
+                    if (line.contains(query, ignoreCase = true)) index else null
+                }
+            }
         }
     }
 

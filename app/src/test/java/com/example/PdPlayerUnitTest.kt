@@ -101,4 +101,51 @@ class PdPlayerUnitTest {
         assertTrue(permMsg.contains("permission", ignoreCase = true) ||
             permMsg.contains("denied", ignoreCase = true))
     }
+
+    @Test
+    fun subtitleParserHandlesLargeUnsortedOverlappingAndBinarySearchCorrectly() {
+        val sb = StringBuilder()
+        // Include a long-spanning overlapping narrator track at the start
+        sb.append("00:00:00.500 --> 00:10:00.000\nNarrator track\n\n")
+        for (i in 499 downTo 0) {
+            val sec = i + 1
+            val h = sec / 3600
+            val m = (sec % 3600) / 60
+            val s = sec % 60
+            sb.append(
+                "%02d:%02d:%02d.000 --> %02d:%02d:%02d.700\nCue #%d\n\n".format(
+                    h, m, s, h, m, s, i
+                )
+            )
+        }
+        val parsed = SubtitleParser.parseSubtitleCues(sb.toString())
+        assertEquals(501, parsed.size)
+        // Cue #250 starts at 251s = 251_000ms and overlaps Narrator track
+        val hit = SubtitleParser.subtitleCueAt(parsed, 251_300L)
+        assertEquals("Narrator track\nCue #250", hit?.text)
+        // Between Cue #250 and #251 (at 251_850ms) only Narrator track should match
+        assertEquals("Narrator track", SubtitleParser.subtitleCueAt(parsed, 251_850L)?.text)
+
+        // Direct unsorted cue list fallback
+        val unsorted = listOf(
+            com.example.data.SubtitleCue(5000L, 6000L, "Later"),
+            com.example.data.SubtitleCue(1000L, 2000L, "Earlier")
+        )
+        assertEquals("Earlier", SubtitleParser.subtitleCueAt(unsorted, 1500L)?.text)
+        assertEquals("Later", SubtitleParser.subtitleCueAt(unsorted, 5500L)?.text)
+    }
+
+    @Test
+    fun documentHelperDecodeBytesDetectsUtf16AndUtf8Bom() {
+        val sample = "Subtítulo 日本語"
+        val utf16LeBytes = byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + sample.toByteArray(Charsets.UTF_16LE)
+        val (decodedLe, nameLe) = com.example.data.DocumentHelper.decodeBytes(utf16LeBytes)
+        assertEquals(sample, decodedLe)
+        assertEquals("UTF-16 LE", nameLe)
+
+        val utf8BomBytes = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + sample.toByteArray(Charsets.UTF_8)
+        val (decodedUtf8, nameUtf8) = com.example.data.DocumentHelper.decodeBytes(utf8BomBytes)
+        assertEquals(sample, decodedUtf8)
+        assertEquals("UTF-8 (BOM)", nameUtf8)
+    }
 }
