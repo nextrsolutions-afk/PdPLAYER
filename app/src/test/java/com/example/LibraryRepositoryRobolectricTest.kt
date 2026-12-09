@@ -156,6 +156,27 @@ class LibraryRepositoryRobolectricTest {
     }
 
     @Test
+    fun mediaPlaybackBookmarksPersistAndCanBeToggled() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val repo = LibraryRepository(context)
+        repo.initialize()
+
+        val mediaFile = File(context.cacheDir, "bookmark_test.mp4")
+        mediaFile.writeBytes(ByteArray(2048) { (it % 127).toByte() })
+        assertEquals(1, repo.importUris(listOf(Uri.fromFile(mediaFile)), ROOT_FOLDER_ID).importedCount)
+        val item = repo.state.value.items.single()
+
+        assertEquals(listOf(30_000L), repo.togglePlaybackBookmark(item.id, 30_000L))
+        assertEquals(listOf(30_000L, 60_000L), repo.togglePlaybackBookmark(item.id, 60_000L))
+        // A tap within 1.5 seconds toggles the existing bookmark rather than creating a duplicate.
+        assertEquals(listOf(60_000L), repo.togglePlaybackBookmark(item.id, 30_700L))
+
+        val reloaded = LibraryRepository(context)
+        reloaded.initialize()
+        assertEquals(listOf(60_000L), reloaded.state.value.items.single().playbackBookmarksMs)
+    }
+
+    @Test
     fun securityPathTraversalAndInvalidRenameAreRejected() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Application>()
         val storage = MediaStorage(context)
