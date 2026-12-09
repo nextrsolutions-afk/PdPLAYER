@@ -3,13 +3,13 @@ package com.example.ui.screens
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
 import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.hardware.biometrics.BiometricPrompt
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,6 +39,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,119 +52,328 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.AtomicFileOps
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.security.KeyStore
+import java.util.UUID
 import javax.crypto.Cipher
-import javax.crypto.CipherInputStream
-import javax.crypto.CipherOutputStream
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import java.security.KeyStore
-import java.util.UUID
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 
-private data class PrivateVaultFile(
+@Serializable
+private data class PrivateVaultRecord(
     val id: String,
     val name: String,
     val sizeBytes: Long
 )
 
+@Serializable
+private data class PrivateVaultIndex(
+    val files: List<PrivateVaultRecord> = emptyList()
+)
+
 private class PrivateVaultRepository(context: Context) {
     private val appContext = context.applicationContext
-    private val vaultDirectory = File(appContext.filesDir, "private-vault").apply { mkdirs() }
-
-    fun listFiles(): List<PrivateVaultFile> = vaultDirectory.listFiles()
-        .orEmpty()
-        .filter { it.isFile && it.name.endsWith(".vault") && it.name.contains("--") }
-        .map { file ->
-            val id = file.name.substringBefore("--")
-            val name = file.name.substringAfter("--").removeSuffix(".vault")
-            PrivateVaultFile(id, name, file.length().coerceAtLeast(0L))
-        }
-        .sortedBy { it.name.lowercase() }
-
-    fun importUri(uri: Uri): PrivateVaultFile {
-        val resolver = appContext.contentResolver
-        val displayName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    cursor.getString(cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME))
-                } else null
-            }?.takeIf { it.isNotBlank() } ?: "Private file"
-        val safeName = displayName.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(120).ifBlank { "Private file" }
-        val id = UUID.randomUUID().toString()
-        val destination = File(vaultDirectory, "$id--$safeName.vault")
-        val input = resolver.openInputStream(uri) ?: error("Unable to read selected file.")
-        try {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-            FileOutputStream(destination).use { rawOutput ->
-                rawOutput.write(cipher.iv)
-                CipherOutputStream(rawOutput, cipher).use { encryptedOutput ->
-                    input.use { source -> source.copyTo(encryptedOutput) }
-                }
-            }
-        } catch (error: Exception) {
-            destination.delete()
-            throw error
-        }
-        return PrivateVaultFile(id, safeName, destination.length().coerceAtLeast(0L))
+    private val vaultDirectory = File(appContext.noBackupFilesDir, "private-vault").apply {
+        if (!exists() && !mkdirs()) error("Unable to create encrypted Private Folder storage.")
     }
+    private val indexFile = File(vaultDirectory, "vault-index.bin")
+    private val json = Json { ignoreUnknownKeys = true }
 
-    fun exportToUri(id: String, destinationUri: Uri) {
-        val source = findVaultFile(id) ?: error("Private file no longer exists.")
-        val resolver = appContext.contentResolver
-        val input = FileInputStream(source)
-        val output = resolver.openOutputStream(destinationUri, "w") ?: error("Unable to create destination file.")
-        try {
-            val iv = ByteArray(12)
-            var offset = 0
-            while (offset < iv.size) {
-                val read = input.read(iv, offset, iv.size - offset)
-                if (read < 0) error("Private file is incomplete.")
-                offset += read
-            }
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
-            CipherInputStream(input, cipher).use { decryptedInput ->
-                output.use { destination -> decryptedInput.copyTo(destination) }
-            }
-        } catch (error: Exception) {
-            input.close()
-            output.close()
-            throw error
+    fun ensureKeyExists() {
+        check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            "Protected Private Folder requires Android 11 or later."
         }
-    }
-
-    fun delete(id: String): Boolean = findVaultFile(id)?.delete() == true
-
-    private fun findVaultFile(id: String): File? {
-        if (!id.matches(Regex("[a-fA-F0-9-]{36}"))) return null
-        return vaultDirectory.listFiles()
-            ?.firstOrNull { it.isFile && it.name.startsWith("$id--") && it.name.endsWith(".vault") }
-    }
-
-    private fun getOrCreateKey(): SecretKey {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        val alias = "pdplayer_private_vault_aes"
-        (keyStore.getKey(alias, null) as? SecretKey)?.let { return it }
+        try {
+            if (keyStore.getKey(KEY_ALIAS, null) is SecretKey) return
+        } catch (error: Exception) {
+            throw IllegalStateException(
+                "The Private Folder encryption key is unavailable. Do not clear app data or reset the device lock.",
+                error
+            )
+        }
+        val hasVaultData = indexFile.exists() || vaultDirectory.listFiles().orEmpty().any {
+            it.isFile && it.name.endsWith(".vault")
+        }
+        check(!hasVaultData) {
+            "The encryption key is missing while encrypted files still exist. New keys were not generated to protect your data."
+        }
+        val keyguard = appContext.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        check(keyguard.isDeviceSecure) {
+            "Set a secure screen lock before creating a Private Folder."
+        }
+        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         generator.init(
             KeyGenParameterSpec.Builder(
-                alias,
+                KEY_ALIAS,
                 KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
             )
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setRandomizedEncryptionRequired(true)
+                .setUserAuthenticationRequired(true)
+                .setUserAuthenticationParameters(KEY_AUTH_VALIDITY_SECONDS, authenticators)
+                .setInvalidatedByBiometricEnrollment(false)
                 .build()
         )
-        return generator.generateKey()
+        generator.generateKey()
+    }
+
+    fun listFiles(): List<PrivateVaultRecord> {
+        if (!indexFile.exists()) {
+            check(vaultDirectory.listFiles().orEmpty().none { it.isFile && it.name.endsWith(".vault") }) {
+                "Private Folder index is missing. Encrypted files were preserved."
+            }
+            return emptyList()
+        }
+        return readIndex().files.sortedBy { it.name.lowercase() }
+    }
+
+    fun importAndMove(uri: Uri): PrivateVaultRecord {
+        ensureKeyExists()
+        val resolver = appContext.contentResolver
+        val displayName = resolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                val name = if (nameIndex >= 0) cursor.getString(nameIndex) else null
+                val size = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) cursor.getLong(sizeIndex) else -1L
+                name?.takeIf { it.isNotBlank() } to size
+            } else null
+        } ?: (uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } to -1L)
+
+        val safeName = (displayName.first ?: "Private file")
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .take(120)
+            .ifBlank { "Private file" }
+        val expectedSize = displayName.second
+        val id = UUID.randomUUID().toString()
+        val encryptedFile = File(vaultDirectory, "$id.vault")
+        val temporaryFile = File(vaultDirectory, "$id.tmp")
+        val source = resolver.openInputStream(uri) ?: error("Unable to read the selected file.")
+        var copiedBytes = 0L
+        try {
+            val key = getKey()
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            FileOutputStream(temporaryFile).use { output ->
+                output.write(cipher.iv)
+                source.use { input ->
+                    copiedBytes = encryptStream(input, output, cipher)
+                }
+                output.fd.sync()
+            }
+            check(expectedSize < 0L || copiedBytes == expectedSize) {
+                "The selected file changed or could not be read completely. The original was kept."
+            }
+            verifyEncryptedFile(temporaryFile, key)
+            check(temporaryFile.renameTo(encryptedFile)) {
+                "Unable to finalize the encrypted file."
+            }
+
+            val oldIndex = readIndex()
+            val record = PrivateVaultRecord(id, safeName, copiedBytes)
+            val newIndex = oldIndex.copy(files = oldIndex.files + record)
+            writeIndex(newIndex)
+
+            val removed = deleteOriginal(uri)
+            if (!removed) {
+                val rollbackSucceeded = runCatching { writeIndex(oldIndex) }.isSuccess
+                if (rollbackSucceeded) encryptedFile.delete()
+                throw IllegalStateException(
+                    if (rollbackSucceeded) {
+                        "The source provider did not allow deletion. The original file was kept and no private copy was retained."
+                    } else {
+                        "The original could not be removed. The verified encrypted copy was kept in Private Folder to prevent data loss."
+                    }
+                )
+            }
+            return record
+        } catch (error: Exception) {
+            temporaryFile.delete()
+            if (!indexFile.exists() || runCatching { readIndex().files.any { it.id == id } }.getOrDefault(false).not()) {
+                encryptedFile.delete()
+            }
+            throw error
+        }
+    }
+
+    fun exportToUri(id: String, destinationUri: Uri) {
+        val record = readIndex().files.firstOrNull { it.id == id }
+            ?: error("Private file no longer exists.")
+        val encryptedFile = encryptedFileFor(id)
+        val temporaryPlaintext = File(appContext.cacheDir, "private-export-$id.tmp")
+        try {
+            FileInputStream(encryptedFile).use { input ->
+                FileOutputStream(temporaryPlaintext).use { output ->
+                    decryptStream(input, output, getKey())
+                    output.fd.sync()
+                }
+            }
+            appContext.contentResolver.openOutputStream(destinationUri, "w")?.use { output ->
+                FileInputStream(temporaryPlaintext).use { it.copyTo(output) }
+            } ?: error("Unable to create the export destination.")
+        } finally {
+            temporaryPlaintext.delete()
+        }
+    }
+
+    fun delete(id: String): Boolean {
+        val oldIndex = readIndex()
+        val target = oldIndex.files.firstOrNull { it.id == id } ?: return false
+        val file = encryptedFileFor(target.id)
+        val newIndex = oldIndex.copy(files = oldIndex.files.filterNot { it.id == id })
+        writeIndex(newIndex)
+        if (file.delete() || !file.exists()) return true
+        runCatching { writeIndex(oldIndex) }
+        return false
+    }
+
+    private fun deleteOriginal(uri: Uri): Boolean {
+        return try {
+            when {
+                uri.scheme == "file" -> {
+                    val path = uri.path ?: return false
+                    val file = File(path)
+                    file.isFile && !file.isDirectory && file.delete()
+                }
+                DocumentsContract.isDocumentUri(appContext, uri) -> {
+                    DocumentsContract.deleteDocument(appContext.contentResolver, uri)
+                }
+                else -> appContext.contentResolver.delete(uri, null, null) > 0
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun readIndex(): PrivateVaultIndex {
+        if (!indexFile.exists()) return PrivateVaultIndex()
+        val plain = decryptBytes(indexFile, getKey())
+        return json.decodeFromString(plain.toString(Charsets.UTF_8))
+    }
+
+    private fun writeIndex(index: PrivateVaultIndex) {
+        val temporary = File(vaultDirectory, "vault-index.tmp")
+        try {
+            val bytes = json.encodeToString(index).toByteArray(Charsets.UTF_8)
+            encryptBytes(bytes, temporary, getKey())
+            AtomicFileOps.replaceTargetWithTemp(temporary, indexFile)
+        } catch (error: Exception) {
+            temporary.delete()
+            throw error
+        }
+    }
+
+    private fun encryptedFileFor(id: String): File {
+        require(id.matches(Regex("[a-fA-F0-9-]{36}"))) { "Invalid private file identifier." }
+        val file = File(vaultDirectory, "$id.vault")
+        require(file.canonicalFile.parentFile == vaultDirectory.canonicalFile) {
+            "Invalid private file path."
+        }
+        check(file.isFile) { "Private file no longer exists." }
+        return file
+    }
+
+    private fun getKey(): SecretKey {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        return keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+            ?: throw IllegalStateException("Private Folder encryption key is unavailable. Encrypted data was not changed.")
+    }
+
+    private fun encryptBytes(bytes: ByteArray, target: File, key: SecretKey) {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        FileOutputStream(target).use { output ->
+            output.write(cipher.iv)
+            output.write(cipher.doFinal(bytes))
+            output.fd.sync()
+        }
+    }
+
+    private fun decryptBytes(source: File, key: SecretKey): ByteArray {
+        val result = ByteArrayOutputStream()
+        FileInputStream(source).use { input ->
+            decryptStream(input, result, key)
+        }
+        return result.toByteArray()
+    }
+
+    private fun verifyEncryptedFile(file: File, key: SecretKey) {
+        FileInputStream(file).use { input ->
+            decryptStream(input, OutputStream.nullOutputStream(), key)
+        }
+    }
+
+    private fun encryptStream(input: InputStream, output: OutputStream, cipher: Cipher): Long {
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        var total = 0L
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            if (read == 0) continue
+            total += read
+            val encrypted = cipher.update(buffer, 0, read)
+            if (encrypted != null) output.write(encrypted)
+        }
+        output.write(cipher.doFinal())
+        return total
+    }
+
+    private fun decryptStream(input: InputStream, output: OutputStream, key: SecretKey) {
+        val iv = ByteArray(GCM_IV_BYTES)
+        var offset = 0
+        while (offset < iv.size) {
+            val read = input.read(iv, offset, iv.size - offset)
+            if (read < 0) error("Encrypted file is incomplete.")
+            offset += read
+        }
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            if (read == 0) continue
+            val plain = cipher.update(buffer, 0, read)
+            if (plain != null) output.write(plain)
+        }
+        output.write(cipher.doFinal())
+        output.flush()
+    }
+
+    private companion object {
+        const val KEY_ALIAS = "pdplayer_private_vault_auth_aes"
+        const val TRANSFORMATION = "AES/GCM/NoPadding"
+        const val GCM_IV_BYTES = 12
+        const val GCM_TAG_BITS = 128
+        const val KEY_AUTH_VALIDITY_SECONDS = 300
     }
 }
 
@@ -171,27 +381,31 @@ private class PrivateVaultRepository(context: Context) {
 fun PrivateFolderScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val lifecycleOwner = LocalLifecycleOwner.current
     val repository = remember(context) { PrivateVaultRepository(context) }
     val scope = rememberCoroutineScope()
     var unlocked by remember { mutableStateOf(false) }
-    var files by remember { mutableStateOf<List<PrivateVaultFile>>(emptyList()) }
-    var status by remember { mutableStateOf("Files are encrypted in PD PLAYER's private app storage.") }
-    var pendingExport by remember { mutableStateOf<PrivateVaultFile?>(null) }
-    var pendingDelete by remember { mutableStateOf<PrivateVaultFile?>(null) }
+    var files by remember { mutableStateOf<List<PrivateVaultRecord>>(emptyList()) }
+    var status by remember { mutableStateOf("Private files are encrypted. Moving a file removes its original only after encryption is verified.") }
+    var pendingExport by remember { mutableStateOf<PrivateVaultRecord?>(null) }
+    var pendingDelete by remember { mutableStateOf<PrivateVaultRecord?>(null) }
+    var busy by remember { mutableStateOf(false) }
+
+    fun lockVault() {
+        unlocked = false
+        files = emptyList()
+        status = "Private Folder locked."
+    }
 
     fun refreshFiles() {
         scope.launch {
-            files = withContext(Dispatchers.IO) { repository.listFiles() }
-        }
-    }
-
-    val credentialLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            unlocked = true
-            status = "Private Folder unlocked."
-            refreshFiles()
+            val result = withContext(Dispatchers.IO) { runCatching { repository.listFiles() } }
+            if (result.isSuccess) {
+                files = result.getOrDefault(emptyList())
+            } else {
+                lockVault()
+                status = result.exceptionOrNull()?.message ?: "Private Folder could not be opened."
+            }
         }
     }
 
@@ -200,13 +414,25 @@ fun PrivateFolderScreen(onBack: () -> Unit) {
     ) { uris ->
         if (uris.isNotEmpty()) {
             scope.launch {
-                val result = withContext(Dispatchers.IO) {
-                    uris.mapNotNull { uri ->
-                        runCatching { repository.importUri(uri) }.getOrNull()
+                busy = true
+                var moved = 0
+                val failures = mutableListOf<String>()
+                withContext(Dispatchers.IO) {
+                    uris.forEach { uri ->
+                        try {
+                            repository.importAndMove(uri)
+                            moved++
+                        } catch (error: Exception) {
+                            failures += (error.message ?: "A selected file could not be moved.")
+                        }
                     }
                 }
                 refreshFiles()
-                status = "Copied ${result.size} of ${uris.size} selected file(s). Original files were not deleted."
+                busy = false
+                status = buildString {
+                    append("Moved $moved of ${uris.size} file(s) into encrypted Private Folder.")
+                    if (failures.isNotEmpty()) append(" ${failures.size} file(s) were not moved: ${failures.take(2).joinToString("; ")}")
+                }
             }
         }
     }
@@ -218,39 +444,52 @@ fun PrivateFolderScreen(onBack: () -> Unit) {
         pendingExport = null
         if (uri != null && file != null) {
             scope.launch {
+                busy = true
                 val result = withContext(Dispatchers.IO) {
                     runCatching { repository.exportToUri(file.id, uri) }
                 }
-                status = if (result.isSuccess) "File exported successfully." else "Could not export this file: ${result.exceptionOrNull()?.message ?: "unknown error"}"
+                busy = false
+                status = if (result.isSuccess) {
+                    "File exported successfully. The encrypted private copy remains protected."
+                } else {
+                    result.exceptionOrNull()?.message ?: "Could not export the private file."
+                }
             }
         }
     }
 
-    fun useDeviceCredential() {
-        val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-        @Suppress("DEPRECATION")
-        val intent = keyguard.createConfirmDeviceCredentialIntent(
-            "Unlock Private Folder",
-            "Confirm your device PIN, pattern, or password."
-        )
-        if (intent == null) {
-            status = "Set up a secure screen lock on this device before using Private Folder."
-        } else {
-            credentialLauncher.launch(intent)
-        }
-    }
-
     fun authenticate() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && activity != null) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            status = "Protected Private Folder requires Android 11 or later."
+            return
+        }
+        val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        if (!keyguard.isDeviceSecure) {
+            status = "Set a secure device PIN, pattern, or password before using Private Folder."
+            return
+        }
+        val host = activity
+        if (host == null) {
+            status = "Authentication is unavailable in this screen."
+            return
+        }
+        scope.launch {
+            val keyResult = withContext(Dispatchers.IO) { runCatching { repository.ensureKeyExists() } }
+            if (keyResult.isFailure) {
+                status = keyResult.exceptionOrNull()?.message ?: "Could not prepare Private Folder encryption."
+                return@launch
+            }
             runCatching {
-                val prompt = BiometricPrompt.Builder(activity)
+                val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                val prompt = BiometricPrompt.Builder(host)
                     .setTitle("Unlock Private Folder")
-                    .setSubtitle("Authenticate to access your encrypted files.")
-                    .setNegativeButton("Cancel", activity.mainExecutor) { _, _ -> }
+                    .setSubtitle("Use your fingerprint or device PIN, pattern, or password.")
+                    .setAllowedAuthenticators(authenticators)
                     .build()
                 prompt.authenticate(
                     CancellationSignal(),
-                    activity.mainExecutor,
+                    host.mainExecutor,
                     object : BiometricPrompt.AuthenticationCallback() {
                         override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
                             unlocked = true
@@ -259,21 +498,24 @@ fun PrivateFolderScreen(onBack: () -> Unit) {
                         }
 
                         override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
-                            status = errString?.toString() ?: "Biometric authentication was not completed. You can use your device PIN instead."
+                            status = errString?.toString() ?: "Authentication was not completed."
                         }
                     }
                 )
             }.onFailure {
-                status = "Biometric unlock is unavailable. Use your device PIN instead."
+                status = it.message ?: "Device authentication is unavailable."
             }
-        } else {
-            useDeviceCredential()
         }
     }
 
-    BackHandler(enabled = unlocked) {
-        unlocked = false
-        status = "Private Folder locked."
+    BackHandler(enabled = unlocked) { lockVault() }
+
+    DisposableEffect(lifecycleOwner, unlocked) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && unlocked) lockVault()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(unlocked) {
@@ -298,46 +540,49 @@ fun PrivateFolderScreen(onBack: () -> Unit) {
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Files are encrypted with a key stored by Android Keystore. Access requires device authentication.",
+                text = "Files and their names are encrypted in app-private storage. Access is protected by your device authentication. Private Folder is supported on Android 11 and later.",
                 style = MaterialTheme.typography.bodyMedium
             )
             Spacer(Modifier.height(20.dp))
             Button(onClick = { authenticate() }, modifier = Modifier.fillMaxWidth()) {
-                Text("Unlock with biometrics")
+                Text("Unlock with fingerprint or device PIN")
             }
-            OutlinedButton(onClick = { useDeviceCredential() }, modifier = Modifier.fillMaxWidth()) {
-                Text("Use device PIN / password")
+            OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
+                Text("Back to Files")
             }
-            TextButton(onClick = onBack) { Text("Back to Files") }
-            Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                status,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     } else {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                IconButton(onClick = {
-                    unlocked = false
-                    status = "Private Folder locked."
-                }) {
+                IconButton(onClick = { lockVault(); onBack() }) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Lock and go back")
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Private Folder", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text("${files.size} encrypted file(s)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Button(onClick = { importLauncher.launch(arrayOf("*/*")) }) {
-                    Text("Add files")
+                Button(
+                    enabled = !busy,
+                    onClick = { importLauncher.launch(arrayOf("*/*")) }
+                ) {
+                    Text("Move files")
                 }
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Adding files copies them into encrypted app storage. Originals remain in their current locations.",
+                text = "Selected files are encrypted first, verified, and then removed from their original location. If the source cannot be deleted, the move is cancelled and the original is kept.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.height(12.dp))
             if (files.isEmpty()) {
-                Text("No private files yet. Add files to store encrypted copies here.")
+                Text("No private files yet. Choose Move files to add encrypted files.")
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(files, key = { it.id }) { file ->
@@ -357,13 +602,19 @@ fun PrivateFolderScreen(onBack: () -> Unit) {
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                IconButton(onClick = {
-                                    pendingExport = file
-                                    exportLauncher.launch(file.name)
-                                }) {
+                                IconButton(
+                                    enabled = !busy,
+                                    onClick = {
+                                        pendingExport = file
+                                        exportLauncher.launch(file.name)
+                                    }
+                                ) {
                                     Icon(Icons.Filled.FileDownload, contentDescription = "Export ${file.name}")
                                 }
-                                IconButton(onClick = { pendingDelete = file }) {
+                                IconButton(
+                                    enabled = !busy,
+                                    onClick = { pendingDelete = file }
+                                ) {
                                     Icon(Icons.Filled.Delete, contentDescription = "Delete ${file.name}")
                                 }
                             }
@@ -378,14 +629,20 @@ fun PrivateFolderScreen(onBack: () -> Unit) {
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text("Delete private file?") },
-            text = { Text("Delete ${file.name} from Private Folder? This cannot be undone.") },
+            text = { Text("Permanently delete ${file.name} from Private Folder? This cannot be undone.") },
             confirmButton = {
                 TextButton(onClick = {
                     pendingDelete = null
                     scope.launch {
-                        val deleted = withContext(Dispatchers.IO) { repository.delete(file.id) }
+                        busy = true
+                        val result = withContext(Dispatchers.IO) { runCatching { repository.delete(file.id) } }
                         refreshFiles()
-                        status = if (deleted) "Private file deleted." else "Could not delete private file."
+                        busy = false
+                        status = if (result.getOrDefault(false)) {
+                            "Private file permanently deleted."
+                        } else {
+                            result.exceptionOrNull()?.message ?: "Could not delete private file."
+                        }
                     }
                 }) { Text("Delete") }
             },
