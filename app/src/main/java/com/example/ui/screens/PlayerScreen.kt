@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.media.AudioManager
+import android.media.audiofx.Equalizer
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -197,6 +198,11 @@ fun PlayerScreen(
     var subtitleSheetOpen by remember { mutableStateOf(false) }
     var queueSheetOpen by remember { mutableStateOf(false) }
     var bookmarkSheetOpen by remember { mutableStateOf(false) }
+    var equalizerSheetOpen by remember { mutableStateOf(false) }
+    var equalizerInstance by remember { mutableStateOf<Equalizer?>(null) }
+    var equalizerUnavailable by remember { mutableStateOf(false) }
+    var equalizerEnabled by remember { mutableStateOf(false) }
+    var equalizerBandLevels by remember { mutableStateOf<List<Float>>(emptyList()) }
 
     var gestureOverlay by remember { mutableStateOf<GestureOverlayState?>(null) }
     var dragSeekTargetMs by remember { mutableStateOf<Long?>(null) }
@@ -219,6 +225,30 @@ fun PlayerScreen(
         value = if (isAudio && thumbnailLoader != null) thumbnailLoader(item) else null
     }
 
+    DisposableEffect(state.audioSessionId) {
+        var created: Equalizer? = null
+        if (state.audioSessionId > 0) {
+            created = runCatching { Equalizer(0, state.audioSessionId) }.getOrNull()
+            equalizerInstance = created
+            equalizerUnavailable = created == null
+            if (created != null) {
+                equalizerEnabled = runCatching { created.enabled }.getOrDefault(false)
+                equalizerBandLevels = (0 until created.numberOfBands.toInt()).map { band ->
+                    runCatching { created.getBandLevel(band.toShort()).toFloat() }.getOrDefault(0f)
+                }
+            }
+        } else {
+            equalizerInstance = null
+            equalizerUnavailable = false
+            equalizerEnabled = false
+            equalizerBandLevels = emptyList()
+        }
+        onDispose {
+            runCatching { created?.release() }
+            if (equalizerInstance === created) equalizerInstance = null
+        }
+    }
+
     // Auto-hide gesture indicator
     LaunchedEffect(gestureOverlay) {
         if (gestureOverlay != null && dragSeekTargetMs == null) {
@@ -239,6 +269,7 @@ fun PlayerScreen(
         subtitleSheetOpen,
         queueSheetOpen,
         bookmarkSheetOpen,
+        equalizerSheetOpen,
         isAudio,
         touchExploration
     ) {
@@ -253,6 +284,7 @@ fun PlayerScreen(
             !subtitleSheetOpen &&
             !queueSheetOpen &&
             !bookmarkSheetOpen &&
+            !equalizerSheetOpen &&
             !touchExploration
         ) {
             delay(3500L)
@@ -805,6 +837,17 @@ fun PlayerScreen(
                         )
                     }
 
+                    IconButton(
+                        onClick = { equalizerSheetOpen = true },
+                        modifier = Modifier.testTag("player_equalizer_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.GraphicEq,
+                            contentDescription = "Audio equalizer",
+                            tint = if (equalizerEnabled) PdColors.MintDark else Color.White
+                        )
+                    }
+
                     Text(
                         text = item.displayTitle,
                         style = MaterialTheme.typography.titleMedium,
@@ -1283,6 +1326,121 @@ fun PlayerScreen(
                                 )
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    if (equalizerSheetOpen) {
+        val eq = equalizerInstance
+        ModalBottomSheet(
+            onDismissRequest = { equalizerSheetOpen = false },
+            containerColor = PdColors.DarkSurface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Audio equalizer",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = PdColors.DarkTextPrimary
+                )
+                when {
+                    eq != null -> {
+                        TextButton(
+                            onClick = {
+                                val enabled = !equalizerEnabled
+                                val applied = runCatching { eq.enabled = enabled }.isSuccess
+                                if (applied) equalizerEnabled = enabled
+                            },
+                            modifier = Modifier.testTag("equalizer_enable_button")
+                        ) {
+                            Text(if (equalizerEnabled) "Turn equalizer off" else "Turn equalizer on")
+                        }
+                        if (eq.numberOfPresets > 0) {
+                            Text(
+                                text = "Presets",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = PdColors.DarkTextPrimary
+                            )
+                            LazyColumn(
+                                modifier = Modifier.fillMaxWidth().heightIn(max = 140.dp)
+                            ) {
+                                itemsIndexed((0 until eq.numberOfPresets.toInt()).toList()) { _, preset ->
+                                    TextButton(
+                                        onClick = {
+                                            runCatching {
+                                                eq.usePreset(preset.toShort())
+                                                equalizerBandLevels = (0 until eq.numberOfBands.toInt()).map {
+                                                    eq.getBandLevel(it.toShort()).toFloat()
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = runCatching { eq.getPresetName(preset.toShort()).toString() }
+                                                .getOrDefault("Preset ${preset + 1}")
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Frequency bands",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = PdColors.DarkTextPrimary
+                        )
+                        val range = eq.bandLevelRange
+                        if (range.size >= 2) {
+                            (0 until eq.numberOfBands.toInt()).forEach { band ->
+                                val centerHz = runCatching { eq.getCenterFreq(band.toShort()).toInt() }.getOrDefault(0)
+                                val label = if (centerHz >= 1000) "${centerHz / 1000} kHz" else "${centerHz} Hz"
+                                val level = equalizerBandLevels.getOrNull(band) ?: 0f
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(label, color = PdColors.DarkTextPrimary, modifier = Modifier.weight(1f))
+                                        Text(
+                                            text = "${level.toInt()} dB",
+                                            color = PdColors.DarkTextSecondary,
+                                            fontFamily = JetBrainsMonoFamily
+                                        )
+                                    }
+                                    Slider(
+                                        value = level,
+                                        onValueChange = { value ->
+                                            val next = value.roundToInt().toShort()
+                                            runCatching { eq.setBandLevel(band.toShort(), next) }
+                                            equalizerBandLevels = equalizerBandLevels.toMutableList().also {
+                                                while (it.size <= band) it.add(0f)
+                                                it[band] = next.toFloat()
+                                            }
+                                        },
+                                        valueRange = range[0].toFloat()..range[1].toFloat(),
+                                        enabled = equalizerEnabled
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    equalizerUnavailable -> {
+                        Text(
+                            text = "This device does not provide a compatible equalizer effect for the current audio session.",
+                            color = PdColors.DarkTextSecondary,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                    else -> {
+                        Text(
+                            text = "Start audio playback to connect the equalizer to its audio session.",
+                            color = PdColors.DarkTextSecondary,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
                     }
                 }
             }
