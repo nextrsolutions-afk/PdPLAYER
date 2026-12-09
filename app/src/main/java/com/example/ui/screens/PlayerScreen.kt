@@ -43,6 +43,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.BrightnessHigh
+import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.ErrorOutline
@@ -172,6 +173,7 @@ fun PlayerScreen(
     onResetSubtitleSync: () -> Unit,
     onUpdatePreferences: ((UserPreferences) -> UserPreferences) -> Unit,
     onEnterPip: () -> Unit,
+    onAddBookmark: () -> Unit,
     onRetry: () -> Unit,
     onSkipAfterError: () -> Unit,
     modifier: Modifier = Modifier
@@ -194,6 +196,7 @@ fun PlayerScreen(
     var audioTrackMenuOpen by remember { mutableStateOf(false) }
     var subtitleSheetOpen by remember { mutableStateOf(false) }
     var queueSheetOpen by remember { mutableStateOf(false) }
+    var bookmarkSheetOpen by remember { mutableStateOf(false) }
 
     var gestureOverlay by remember { mutableStateOf<GestureOverlayState?>(null) }
     var dragSeekTargetMs by remember { mutableStateOf<Long?>(null) }
@@ -235,6 +238,7 @@ fun PlayerScreen(
         audioTrackMenuOpen,
         subtitleSheetOpen,
         queueSheetOpen,
+        bookmarkSheetOpen,
         isAudio,
         touchExploration
     ) {
@@ -248,6 +252,7 @@ fun PlayerScreen(
             !audioTrackMenuOpen &&
             !subtitleSheetOpen &&
             !queueSheetOpen &&
+            !bookmarkSheetOpen &&
             !touchExploration
         ) {
             delay(3500L)
@@ -789,6 +794,17 @@ fun PlayerScreen(
                         )
                     }
 
+                    IconButton(
+                        onClick = { bookmarkSheetOpen = true },
+                        modifier = Modifier.testTag("player_bookmarks_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Bookmarks,
+                            contentDescription = "Playback bookmarks",
+                            tint = if (item.playbackBookmarksMs.isNotEmpty()) PdColors.MintDark else Color.White
+                        )
+                    }
+
                     Text(
                         text = item.displayTitle,
                         style = MaterialTheme.typography.titleMedium,
@@ -1195,6 +1211,82 @@ fun PlayerScreen(
             onResetSync = onResetSubtitleSync,
             onUpdatePreferences = onUpdatePreferences
         )
+    }
+
+    if (bookmarkSheetOpen) {
+        val hasBookmarkAtPosition = item.playbackBookmarksMs.any {
+            (it - state.positionMs) in -1_500L..1_500L
+        }
+        ModalBottomSheet(
+            onDismissRequest = { bookmarkSheetOpen = false },
+            containerColor = PdColors.DarkSurface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Playback bookmarks",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = PdColors.DarkTextPrimary
+                )
+                TextButton(
+                    onClick = onAddBookmark,
+                    modifier = Modifier.fillMaxWidth().testTag("player_add_bookmark_button")
+                ) {
+                    Text(
+                        if (hasBookmarkAtPosition) "Remove bookmark at current position"
+                        else "Add bookmark at current position"
+                    )
+                }
+                if (item.playbackBookmarksMs.isEmpty()) {
+                    Text(
+                        text = "No bookmarks saved for this media yet.",
+                        color = PdColors.DarkTextSecondary,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        itemsIndexed(item.playbackBookmarksMs) { index, bookmarkMs ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        bookmarkSheetOpen = false
+                                        onSeekTo(bookmarkMs)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Bookmarks,
+                                    contentDescription = null,
+                                    tint = PdColors.MintDark
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = "Bookmark ${index + 1}",
+                                    color = PdColors.DarkTextPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = formatDuration(bookmarkMs),
+                                    color = PdColors.DarkTextSecondary,
+                                    fontFamily = JetBrainsMonoFamily
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Playback queue bottom sheet
