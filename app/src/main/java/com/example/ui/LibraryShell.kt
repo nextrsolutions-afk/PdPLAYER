@@ -351,7 +351,7 @@ fun LibraryShell(
                                 modifier = Modifier.fillMaxHeight()
                             ) {
                                 Spacer(modifier = Modifier.weight(0.1f))
-                                LibraryTab.entries.forEach { tab ->
+                                LibraryTab.entries.filter { it != LibraryTab.SETTINGS }.forEach { tab ->
                                     val selected = currentTab == tab
                                     NavigationRailItem(
                                         selected = selected,
