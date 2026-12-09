@@ -7,6 +7,9 @@ on:
   pull_request:
     branches:
       - "main"
+  schedule:
+    # Full regression every day at 02:00 UTC (07:00 Pakistan time).
+    - cron: "0 2 * * *"
   workflow_dispatch:
     inputs:
       full_regression:
@@ -56,11 +59,11 @@ jobs:
       - name: Build debug APK and run fast unit tests
         id: fast-checks
         if: github.event_name != 'workflow_dispatch' || inputs.full_regression != true
-        run: ./gradlew :app:assembleDebug :app:testDebugUnitTest --tests "com.example.PdPlayerUnitTest"
+        run: ./gradlew :app:assembleDebug :app:testFastDebugUnitTest
 
       - name: Build debug APK for full regression
         id: full-build
-        if: github.event_name == 'workflow_dispatch' && inputs.full_regression == true
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_regression == true)
         run: ./gradlew :app:assembleDebug
 
       - name: Run complete unit and Robolectric regression suite
