@@ -239,12 +239,32 @@ private class PrivateVaultRepository(context: Context) {
         readIndex().files.firstOrNull { it.id == id }
             ?: error("Private file no longer exists.")
         val encryptedFile = encryptedFileFor(id)
+        val key = getKey()
+
+        // AES-GCM may emit plaintext before its authentication tag is checked.
+        // Verify the complete encrypted file first, without writing plaintext anywhere.
+        FileInputStream(encryptedFile).use { input ->
+            decryptStream(input, object : OutputStream() {
+                override fun write(value: Int) = Unit
+                override fun write(buffer: ByteArray, offset: Int, length: Int) = Unit
+            }, key)
+        }
+
         val output = appContext.contentResolver.openOutputStream(destinationUri, "w")
             ?: error("Unable to create the export destination.")
-        FileInputStream(encryptedFile).use { input ->
-            output.use { destination ->
-                decryptStream(input, destination, getKey())
+        try {
+            FileInputStream(encryptedFile).use { input ->
+                output.use { destination -> decryptStream(input, destination, key) }
             }
+        } catch (error: Exception) {
+            runCatching {
+                if (DocumentsContract.isDocumentUri(appContext, destinationUri)) {
+                    DocumentsContract.deleteDocument(appContext.contentResolver, destinationUri)
+                } else {
+                    appContext.contentResolver.delete(destinationUri, null, null)
+                }
+            }
+            throw error
         }
     }
 
