@@ -102,6 +102,10 @@ private class PrivateVaultRepository(context: Context) {
         check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             "Protected Private Folder requires Android 11 or later."
         }
+        val keyguard = appContext.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        check(keyguard.isDeviceSecure) {
+            "Set a secure screen lock before creating a Private Folder."
+        }
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         try {
             if (keyStore.getKey(KEY_ALIAS, null) is SecretKey) return
@@ -116,10 +120,6 @@ private class PrivateVaultRepository(context: Context) {
         }
         check(!hasVaultData) {
             "The encryption key is missing while encrypted files still exist. New keys were not generated to protect your data."
-        }
-        val keyguard = appContext.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-        check(keyguard.isDeviceSecure) {
-            "Set a secure screen lock before creating a Private Folder."
         }
         val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
             BiometricManager.Authenticators.DEVICE_CREDENTIAL
@@ -225,6 +225,7 @@ private class PrivateVaultRepository(context: Context) {
             }
             return record
         } catch (error: Exception) {
+            runCatching { source.close() }
             temporaryFile.delete()
             if (!manifestCommitted || safeToDeleteEncrypted) encryptedFile.delete()
             throw error
