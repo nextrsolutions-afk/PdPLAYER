@@ -7,6 +7,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
@@ -397,11 +398,15 @@ class PdPlayerUiRobolectricTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("nav_tab_videos").performClick()
-        composeRule.waitForIdle()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("No Videos yet").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithText("No Videos yet").assertIsDisplayed()
 
         composeRule.onNodeWithTag("nav_tab_music").performClick()
-        composeRule.waitForIdle()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("No Music yet").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithText("No Music yet").assertIsDisplayed()
 
         composeRule.onNodeWithTag("nav_tab_files").performClick()
