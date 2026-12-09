@@ -114,6 +114,7 @@ import com.example.ui.screens.MediaCategoryScreen
 import com.example.ui.screens.OldMediaScreen
 import com.example.ui.screens.PdfViewerScreen
 import com.example.ui.screens.PlayerScreen
+import com.example.ui.screens.PrivateFolderScreen
 import com.example.ui.screens.RecycleBinScreen
 import com.example.ui.screens.SafBrowserScreen
 import com.example.ui.screens.SettingsScreen
@@ -139,7 +140,8 @@ private enum class FileToolRoute {
     DUPLICATES,
     OLD_MEDIA,
     RECYCLE_BIN,
-    INSTALLED_APPS
+    INSTALLED_APPS,
+    PRIVATE_FOLDER
 }
 
 @UnstableApi
@@ -510,7 +512,8 @@ fun LibraryShell(
                                             onRefreshDeviceScan = { viewModel.refreshDeviceStorage(forceRefresh = true) },
                                             onCancelDeviceScan = { viewModel.cancelDeviceScan() },
                                             requestedDiscoveredFilter = requestedDiscoveredFilter,
-                                            onClearRequestedDiscoveredFilter = { requestedDiscoveredFilter = null }
+                                            onClearRequestedDiscoveredFilter = { requestedDiscoveredFilter = null },
+                                            onOpenPrivateFolder = { activeToolRoute = FileToolRoute.PRIVATE_FOLDER }
                                         )
                                         LibraryTab.SETTINGS -> SettingsScreen(
                                             state = state,
@@ -722,6 +725,9 @@ fun LibraryShell(
                             installedAppsRepo = viewModel.installedAppsRepo,
                             onRefresh = viewModel.fileTools::loadInstalledApps,
                             onToast = viewModel::showToast,
+                            onBack = { activeToolRoute = null }
+                        )
+                        FileToolRoute.PRIVATE_FOLDER -> PrivateFolderScreen(
                             onBack = { activeToolRoute = null }
                         )
                     }
