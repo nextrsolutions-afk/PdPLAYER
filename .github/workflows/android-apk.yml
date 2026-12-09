@@ -76,7 +76,7 @@ jobs:
         run: ./gradlew :app:lintDebug
 
       - name: Build optimized release variant
-        if: github.event_name == 'workflow_dispatch' && inputs.full_regression == true
+        if: github.event_name == 'schedule' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[full-regression]')) || (github.event_name == 'workflow_dispatch' && inputs.full_regression == true)
         run: ./gradlew :app:assembleRelease
 
       - name: Upload debug APK
