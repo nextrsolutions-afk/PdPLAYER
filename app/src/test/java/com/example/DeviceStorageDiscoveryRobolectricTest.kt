@@ -58,6 +58,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.nio.file.Files
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -755,5 +756,34 @@ class DeviceStorageDiscoveryRobolectricTest {
         assertTrue(finalState.files.first { it.id == itemId }.favorite)
         assertTrue(finalState.discoveredFiles.size >= 40)
         assertFalse(finalState.deviceScanProgress.isScanning)
+    }    
+    @Test
+    fun recursiveCopyRejectsSymbolicLinksWithoutLeavingPartialDestination() = runBlocking {
+        val sourceDir = File(tempSharedRoot, "source_with_link").apply { mkdirs() }
+        File(sourceDir, "readable.txt").writeText("preserve this source file")
+        val externalDir = File(tempSharedRoot, "outside_source").apply { mkdirs() }
+        File(externalDir, "outside.txt").writeText("must not be traversed")
+        val link = File(sourceDir, "linked_folder")
+        try {
+            Files.createSymbolicLink(link.toPath(), externalDir.toPath())
+        } catch (error: Exception) {
+            org.junit.Assume.assumeNoException(error)
+        }
+
+        val destination = File(tempSharedRoot, "destination").apply { mkdirs() }
+        val scanner = DeviceStorageScanner(
+            context = app,
+            storage = MediaStorage(app),
+            rootsProvider = { listOf(tempSharedRoot) }
+        )
+
+        val result = scanner.copyFiles(listOf(sourceDir), destination)
+
+        assertEquals(0, result.succeededCount)
+        assertTrue(result.errors.isNotEmpty())
+        assertTrue(sourceDir.exists())
+        assertTrue(File(sourceDir, "readable.txt").readText() == "preserve this source file")
+        assertFalse(File(destination, "source_with_link").exists())
     }
+
 }
