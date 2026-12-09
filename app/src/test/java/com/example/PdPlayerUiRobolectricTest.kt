@@ -380,7 +380,7 @@ class PdPlayerUiRobolectricTest {
                 LibraryShell(
                     viewModel = vm,
                     isInPipMode = false,
-                    onLaunchFilePicker = {},
+                    onLaunchPhotoPicker = {},
                     onLaunchFolderCopyPicker = {},
                     onLaunchLinkExternalFolder = {},
                     onLaunchSubtitlePicker = {},
@@ -421,7 +421,7 @@ class PdPlayerUiRobolectricTest {
                 LibraryShell(
                     viewModel = vm,
                     isInPipMode = false,
-                    onLaunchFilePicker = {},
+                    onLaunchPhotoPicker = {},
                     onLaunchFolderCopyPicker = {},
                     onLaunchLinkExternalFolder = {},
                     onLaunchSubtitlePicker = {},
