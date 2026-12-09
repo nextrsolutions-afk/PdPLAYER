@@ -666,6 +666,9 @@ class DeviceStorageScanner(
 
     private suspend fun copyDirectoryRecursive(srcDir: File, destDir: File) {
         currentCoroutineContext().ensureActive()
+        if (srcDir.canonicalPath != srcDir.absoluteFile.path) {
+            throw SecurityException("Symbolic-link folders are not copied: ${srcDir.name}.")
+        }
         if (!destDir.exists() && !destDir.mkdirs()) {
             throw IllegalStateException("Cannot create destination folder ${destDir.name}.")
         }
