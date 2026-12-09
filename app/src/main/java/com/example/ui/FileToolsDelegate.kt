@@ -144,8 +144,7 @@ class FileToolsDelegate(
     fun refreshStorageOverview() {
         scope.launch {
             try {
-                val snap = repository.state.value
-                _storageOverview.value = repository.storageAnalyzer.analyze(snap)
+                _storageOverview.value = repository.storageAnalyzer.analyze(repository.state.value)
             } catch (e: Exception) {
                 showToast("Could not analyze storage: ${e.message ?: "Error"}")
             }

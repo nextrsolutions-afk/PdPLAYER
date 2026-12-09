@@ -79,8 +79,7 @@ fun LargeFilesScreen(
     onOpenCandidate: (FileEntry) -> Unit,
     onMoveSelected: (Set<String>, String) -> Unit,
     onDeleteSelected: (Set<String>) -> Unit,
-    onBack: () -> Unit,
-    onOpenScannedCandidate: ((ScannedFileCandidate) -> Unit)? = null
+    onBack: () -> Unit
 ) {
     BackHandler { onBack() }
 
@@ -226,11 +225,13 @@ fun LargeFilesScreen(
                                 selectedIds = if (isSelected) selectedIds - cand.id else selectedIds + cand.id
                             },
                             onOpen = {
-                                val entry = cand.libraryFileId?.let { fid -> libraryState.files.find { it.id == fid } }
+                                val entry = libraryState.allAccessibleFiles.find {
+                                    it.id == cand.libraryFileId ||
+                                        it.id == cand.id ||
+                                        (cand.localFilePath != null && it.deviceFilePath == cand.localFilePath)
+                                }
                                 if (entry != null) {
                                     onOpenCandidate(entry)
-                                } else {
-                                    onOpenScannedCandidate?.invoke(cand)
                                 }
                             }
                         )
