@@ -40,14 +40,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private val openFilesLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            viewModel.importFiles(uris, pendingImportFolderId)
-        }
-    }
-
     private val openTreeLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
@@ -102,10 +94,6 @@ class MainActivity : ComponentActivity() {
                         photoPickerLauncher.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                         )
-                    },
-                    onLaunchFilePicker = { folderId ->
-                        pendingImportFolderId = folderId
-                        openFilesLauncher.launch(arrayOf("*/*"))
                     },
                     onLaunchFolderCopyPicker = { folderId ->
                         pendingImportFolderId = folderId
