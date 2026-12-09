@@ -148,7 +148,6 @@ fun LibraryShell(
     viewModel: LibraryViewModel,
     isInPipMode: Boolean,
     onLaunchPhotoPicker: (String) -> Unit = {},
-    onLaunchFilePicker: (String) -> Unit,
     onLaunchFolderCopyPicker: (String) -> Unit,
     onLaunchLinkExternalFolder: () -> Unit,
     onLaunchSubtitlePicker: () -> Unit,
@@ -854,7 +853,7 @@ fun LibraryShell(
             ImportBottomSheet(
                 onDismiss = { importSheetTargetFolder = null },
                 onPickPhotosAndVideos = { onLaunchPhotoPicker(targetFolder) },
-                onPickFiles = { onLaunchFilePicker(targetFolder) },
+                onBrowseDeviceStorage = { viewModel.fileTools.openDeviceBrowser() },
                 onImportFolderCopy = { onLaunchFolderCopyPicker(targetFolder) },
                 onLinkExternalFolder = onLaunchLinkExternalFolder
             )
