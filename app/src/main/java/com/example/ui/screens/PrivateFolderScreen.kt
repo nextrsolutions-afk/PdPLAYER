@@ -488,6 +488,7 @@ fun PrivateFolderScreen(onBack: () -> Unit) {
         }
     }
 
+    @SuppressLint("NewApi")
     fun authenticate() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             status = "Protected Private Folder requires Android 11 or later."
