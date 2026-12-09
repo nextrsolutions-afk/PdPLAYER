@@ -8,6 +8,12 @@ on:
     branches:
       - "main"
   workflow_dispatch:
+    inputs:
+      full_regression:
+        description: "Run the complete test suite, lint, and release build"
+        required: true
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -18,9 +24,9 @@ concurrency:
 
 jobs:
   build-debug-apk:
-    name: Build, test and package debug APK
+    name: Fast checks and debug APK
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 35
 
     steps:
       - name: Checkout repository
@@ -47,24 +53,30 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
 
-      - name: Build debug APK and run fast tests
-        id: build-apk
-        run: ./gradlew :app:assembleDebug :app:testFastDebugUnitTest --stacktrace
+      - name: Build debug APK and run fast unit tests
+        id: fast-checks
+        if: github.event_name != 'workflow_dispatch' || inputs.full_regression != true
+        run: ./gradlew :app:assembleDebug :app:testDebugUnitTest --tests "com.example.PdPlayerUnitTest"
 
-      - name: Run full unit and Robolectric regression suite
-        if: github.event_name == 'workflow_dispatch'
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
+      - name: Build debug APK for full regression
+        id: full-build
+        if: github.event_name == 'workflow_dispatch' && inputs.full_regression == true
+        run: ./gradlew :app:assembleDebug
+
+      - name: Run complete unit and Robolectric regression suite
+        if: github.event_name == 'workflow_dispatch' && inputs.full_regression == true
+        run: ./gradlew :app:testDebugUnitTest
 
       - name: Run Android lint
-        if: github.event_name == 'workflow_dispatch'
-        run: ./gradlew :app:lintDebug --stacktrace
+        if: github.event_name == 'workflow_dispatch' && inputs.full_regression == true
+        run: ./gradlew :app:lintDebug
 
       - name: Build optimized release variant
-        if: github.event_name == 'workflow_dispatch'
-        run: ./gradlew :app:assembleRelease --stacktrace
+        if: github.event_name == 'workflow_dispatch' && inputs.full_regression == true
+        run: ./gradlew :app:assembleRelease
 
       - name: Upload debug APK
-        if: always() && steps.build-apk.outcome == 'success'
+        if: always() && (steps.fast-checks.outcome == 'success' || steps.full-build.outcome == 'success')
         uses: actions/upload-artifact@v7.0.2
         with:
           name: PD-PLAYER-debug-APK
