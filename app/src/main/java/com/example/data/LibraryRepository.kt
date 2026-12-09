@@ -332,6 +332,7 @@ class LibraryRepository(
                         favorite = st.favorite,
                         lastOpenedAt = st.lastOpenedAt,
                         resumeMs = st.resumeMs,
+                        playbackBookmarksMs = st.playbackBookmarksMs,
                         durationMs = if (st.durationMs > 0L) st.durationMs else entry.durationMs,
                         lastPdfPage = st.lastPdfPage,
                         pdfBookmarks = st.pdfBookmarks,
@@ -851,6 +852,51 @@ class LibraryRepository(
             val updated = syncItemsFromFiles(current.copy(files = updatedFiles))
             savePayload(updated)
             _state.value = updated
+        }
+    }
+
+    suspend fun togglePlaybackBookmark(id: String, positionMs: Long): List<Long> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val current = _state.value
+            val position = positionMs.coerceAtLeast(0L)
+            val deviceTarget = current.discoveredFiles.find { it.id == id && it.deviceFilePath != null }
+            val fileTarget = current.files.find { it.id == id }
+
+            val existing = deviceTarget?.playbackBookmarksMs
+                ?: fileTarget?.playbackBookmarksMs
+                ?: return@withLock emptyList()
+
+            val matching = existing.firstOrNull { abs(it - position) <= 1_500L }
+            val updatedBookmarks = if (matching != null) {
+                existing.filterNot { it == matching }
+            } else {
+                (existing + position).distinct().sorted()
+            }
+
+            val updated = if (deviceTarget != null) {
+                val path = deviceTarget.deviceFilePath ?: return@withLock existing
+                val previous = current.deviceFileStates[path] ?: DeviceFileUserState()
+                val nextStates = current.deviceFileStates + (
+                    path to previous.copy(playbackBookmarksMs = updatedBookmarks)
+                )
+                current.copy(
+                    discoveredFiles = current.discoveredFiles.map {
+                        if (it.id == id) it.copy(playbackBookmarksMs = updatedBookmarks) else it
+                    },
+                    deviceFileStates = nextStates
+                )
+            } else {
+                syncItemsFromFiles(
+                    current.copy(
+                        files = current.files.map {
+                            if (it.id == id) it.copy(playbackBookmarksMs = updatedBookmarks) else it
+                        }
+                    )
+                )
+            }
+            savePayload(updated)
+            _state.value = updated
+            updatedBookmarks
         }
     }
 
