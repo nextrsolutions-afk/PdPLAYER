@@ -67,11 +67,11 @@ jobs:
         run: ./gradlew :app:assembleDebug
 
       - name: Run complete unit and Robolectric regression suite
-        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_regression == true)
+        if: github.event_name == 'schedule' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[full-regression]')) || (github.event_name == 'workflow_dispatch' && inputs.full_regression == true)
         run: ./gradlew :app:testDebugUnitTest
 
       - name: Run Android lint
-        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_regression == true)
+        if: github.event_name == 'schedule' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[full-regression]')) || (github.event_name == 'workflow_dispatch' && inputs.full_regression == true)
         run: ./gradlew :app:lintDebug
 
       - name: Build optimized release variant
