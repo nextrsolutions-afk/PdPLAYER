@@ -592,10 +592,24 @@ class LibraryViewModel internal constructor(
     }
 
     fun openFileEntry(entry: FileEntry) {
-        val kind = entry.mediaKindOrNull
+        val typeInfo = FileTypeRegistry.classify(entry.name, entry.mimeType)
+        val normalizedMediaCategory = when (typeInfo.category) {
+            com.example.model.FileCategory.VIDEO,
+            com.example.model.FileCategory.AUDIO -> typeInfo.category
+            else -> null
+        }
+        // Some providers report a generic/OTHER category even when the MIME type
+        // identifies playable audio or video. Normalize that metadata before
+        // building the MediaItem so these files still open in the built-in player.
+        val playableEntry = if (entry.mediaKindOrNull == null && normalizedMediaCategory != null) {
+            entry.copy(category = normalizedMediaCategory)
+        } else {
+            entry
+        }
+        val kind = playableEntry.mediaKindOrNull
         if (kind != null) {
-            val folderQueue = if (entry.isDeviceFile) {
-                val parentPath = entry.deviceFilePath?.let { File(it).parent }
+            val folderQueue = if (playableEntry.isDeviceFile) {
+                val parentPath = playableEntry.deviceFilePath?.let { File(it).parent }
                 if (parentPath != null) {
                     libraryState.value.discoveredFiles
                         .filter { candidate ->
@@ -608,19 +622,26 @@ class LibraryViewModel internal constructor(
                     emptyList()
                 }
             } else {
-                libraryState.value.itemsFor(folderId = entry.folderId)
+                libraryState.value.itemsFor(folderId = playableEntry.folderId)
+                    .filter { it.kind == kind }
             }
-            val queue = if (folderQueue.any { it.id == entry.id }) folderQueue else libraryState.value.allMediaItems
-            val idx = queue.indexOfFirst { it.id == entry.id }
+            val queue = if (folderQueue.any { it.id == playableEntry.id }) {
+                folderQueue
+            } else {
+                playableEntry.toMediaItemOrNull()?.let(::listOf) ?: emptyList()
+            }
+            val idx = queue.indexOfFirst { it.id == playableEntry.id }
             if (idx >= 0) {
                 openPlayer(queue, idx)
                 return
             }
-            entry.toMediaItemOrNull()?.let { openPlayer(listOf(it), 0) }
+            playableEntry.toMediaItemOrNull()?.let { openPlayer(listOf(it), 0) }
+            if (playableEntry.toMediaItemOrNull() == null) {
+                showToast("This media file could not be prepared for playback.")
+            }
             return
         }
 
-        val typeInfo = FileTypeRegistry.classify(entry.name, entry.mimeType)
         when (typeInfo.viewerCapability) {
             ViewerCapability.IN_APP_APK_INFO -> {
                 viewModelScope.launch {
@@ -633,7 +654,9 @@ class LibraryViewModel internal constructor(
                     fileTools.openViewer(ActiveFileViewer.Apk(entry, info))
                 }
             }
-            ViewerCapability.IN_APP_MEDIA -> {}
+            ViewerCapability.IN_APP_MEDIA -> {
+                showToast("This audio or video file could not be identified for the built-in player.")
+            }
             else -> {
                 viewModelScope.launch {
                     val uri = withContext(Dispatchers.IO) { repository.resolveFileUri(entry) }
@@ -676,7 +699,7 @@ class LibraryViewModel internal constructor(
                             fileTools.openViewer(ActiveFileViewer.ExternalFallback(entry, uri))
                         }
                         ViewerCapability.IN_APP_APK_INFO,
-                        ViewerCapability.IN_APP_MEDIA -> {}
+                        ViewerCapability.IN_APP_MEDIA -> Unit
                     }
                 }
             }
