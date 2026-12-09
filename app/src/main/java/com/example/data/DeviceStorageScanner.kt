@@ -515,10 +515,18 @@ class DeviceStorageScanner(
                 }
                 val destName = availableChildName(destDir, src.name)
                 val destTarget = File(destDir, destName)
-                if (src.isDirectory) {
-                    copyDirectoryRecursive(src, destTarget)
-                } else {
-                    copySingleFileStream(src, destTarget)
+                try {
+                    if (src.isDirectory) {
+                        copyDirectoryRecursive(src, destTarget)
+                    } else {
+                        copySingleFileStream(src, destTarget)
+                    }
+                } catch (ce: CancellationException) {
+                    destTarget.deleteRecursively()
+                    throw ce
+                } catch (e: Exception) {
+                    destTarget.deleteRecursively()
+                    throw e
                 }
                 changedPaths.add(destTarget.canonicalPath)
                 succeeded++
@@ -565,7 +573,15 @@ class DeviceStorageScanner(
                     continue
                 }
                 if (src.isDirectory) {
-                    copyDirectoryRecursive(src, destTarget)
+                    try {
+                        copyDirectoryRecursive(src, destTarget)
+                    } catch (ce: CancellationException) {
+                        destTarget.deleteRecursively()
+                        throw ce
+                    } catch (e: Exception) {
+                        destTarget.deleteRecursively()
+                        throw e
+                    }
                     if (!src.deleteRecursively()) {
                         destTarget.deleteRecursively()
                         errors.add("${src.name}: could not remove original folder")
@@ -648,19 +664,27 @@ class DeviceStorageScanner(
         }
     }
 
-    private fun copyDirectoryRecursive(srcDir: File, destDir: File) {
+    private suspend fun copyDirectoryRecursive(srcDir: File, destDir: File) {
+        currentCoroutineContext().ensureActive()
         if (!destDir.exists() && !destDir.mkdirs()) {
             throw IllegalStateException("Cannot create destination folder ${destDir.name}.")
         }
-        val children = srcDir.listFiles() ?: return
+        val children = srcDir.listFiles()
+            ?: throw IllegalStateException("Cannot read every item inside folder ${srcDir.name}.")
         for (child in children) {
+            currentCoroutineContext().ensureActive()
             val childCanonical = child.canonicalPath
-            if (storage.isSystemRestrictedPath(childCanonical) || !child.canRead()) continue
+            if (childCanonical != child.absoluteFile.path) {
+                throw SecurityException("Symbolic links are not copied: ${child.name}.")
+            }
+            if (storage.isSystemRestrictedPath(childCanonical) || !child.canRead()) {
+                throw SecurityException("Cannot safely copy inaccessible item: ${child.name}.")
+            }
             val childDest = File(destDir, child.name)
-            if (child.isDirectory) {
-                copyDirectoryRecursive(child, childDest)
-            } else if (child.isFile) {
-                copySingleFileStream(child, childDest)
+            when {
+                child.isDirectory -> copyDirectoryRecursive(child, childDest)
+                child.isFile -> copySingleFileStream(child, childDest)
+                else -> throw IllegalStateException("Unsupported filesystem item: ${child.name}.")
             }
         }
     }
