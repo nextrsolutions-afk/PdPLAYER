@@ -1187,6 +1187,13 @@ class LibraryRepository(
     }
 
     suspend fun duplicateItem(id: String) = withContext(Dispatchers.IO) {
+        val devMatch = mutex.withLock {
+            if (_state.value.files.none { it.id == id } && _state.value.discoveredFiles.any { it.id == id }) id else null
+        }
+        if (devMatch != null) {
+            copyItems(setOf(devMatch), ROOT_FOLDER_ID)
+            return@withContext
+        }
         mutex.withLock {
             val current = _state.value
             val source = current.files.find { it.id == id } ?: return@withContext
@@ -1593,7 +1600,8 @@ class LibraryRepository(
         entryIds: Set<String>,
         archiveName: String,
         targetFolderId: String = ROOT_FOLDER_ID,
-        onProgress: (ArchiveProgress) -> Unit = {}
+        onProgress: (ArchiveProgress) -> Unit = {},
+        extraEntries: List<FileEntry> = emptyList()
     ): FileEntry = withContext(Dispatchers.IO) {
         val current = mutex.withLock { _state.value }
         val trimmed = archiveName.trim().ifEmpty { "archive" }
@@ -1602,9 +1610,11 @@ class LibraryRepository(
         val occupied = current.files.filter { it.folderId == resolvedFolder }.map { it.name }
         val finalName = availableFileName(zipDisplayBase, occupied)
 
+        val extraById = extraEntries.associateBy { it.id }
         val sources = entryIds.mapNotNull { eid ->
             val entry = current.files.find { it.id == eid }
                 ?: current.discoveredFiles.find { it.id == eid }
+                ?: extraById[eid]
                 ?: return@mapNotNull null
             val uri = storage.resolveFileUri(entry) ?: return@mapNotNull null
             entry.name to uri

@@ -27,12 +27,15 @@ import com.example.model.DiscoveredFilterCategory
 import com.example.model.FileCategory
 import com.example.model.FileEntry
 import com.example.model.FileTypeRegistry
+import com.example.model.ScannedFileCandidate
 import com.example.model.SortDirection
 import com.example.model.SortField
 import com.example.model.ThemeMode
 import com.example.ui.DeviceBrowserUiState
+import com.example.ui.LargeFilesUiState
 import com.example.ui.components.StoragePermissionCard
 import com.example.ui.screens.DeviceBrowserScreen
+import com.example.ui.screens.LargeFilesScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StorageDashboardScreen
 import com.example.ui.theme.PdPlayerTheme
@@ -566,5 +569,145 @@ class DeviceStorageDiscoveryRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("dashboard_browse_device_button").assertIsDisplayed().performClick()
         assertTrue(openedBrowse)
+    }
+
+    @Test
+    fun deviceScannerUsesDeterministicSha256Ids() {
+        val scanner = DeviceStorageScanner(app, MediaStorage(app), rootsProvider = { listOf(tempSharedRoot) })
+        val f = File(tempSharedRoot, "sample_clip.mp4").apply { writeBytes(ByteArray(128)) }
+        val rec = com.example.model.DiscoveredFileRecord(
+            canonicalPath = f.canonicalPath,
+            name = f.name,
+            sizeBytes = f.length(),
+            modifiedAt = f.lastModified(),
+            category = FileCategory.VIDEO,
+            mimeType = "video/mp4",
+            isInDownloads = false
+        )
+        val first = scanner.recordToEntry(rec, null)
+        val second = scanner.recordToEntry(rec, null)
+        assertEquals(first.id, second.id)
+        assertTrue(first.id.startsWith("dev_"))
+        assertEquals(36, first.id.length) // "dev_" + 32 hex chars
+    }
+
+    @Test
+    fun largeFilesScreenAllowsDeletingDiscoveredDeviceFiles() {
+        val devCandidate = ScannedFileCandidate(
+            id = "dev_0123456789abcdef0123456789abcdef",
+            name = "huge_backup.zip",
+            category = FileCategory.ARCHIVE,
+            mimeType = "application/zip",
+            sizeBytes = 64L * 1024L * 1024L,
+            modifiedAt = 1_700_000_000_000L,
+            locationLabel = "/storage/emulated/0/Download",
+            libraryFileId = null,
+            localFilePath = "/storage/emulated/0/Download/huge_backup.zip",
+            isReadOnlyExternal = false
+        )
+        var deletedIds: Set<String> = emptySet()
+        composeRule.setContent {
+            PdPlayerTheme(themeMode = ThemeMode.DARK) {
+                LargeFilesScreen(
+                    state = LargeFilesUiState(isScanning = false, results = listOf(devCandidate)),
+                    libraryState = LibraryState(ready = true),
+                    loadThumbnail = { null },
+                    onScan = { _, _ -> },
+                    onOpenCandidate = {},
+                    onMoveSelected = { _, _ -> },
+                    onDeleteSelected = { deletedIds = it },
+                    onBack = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("huge_backup.zip").assertIsDisplayed()
+        composeRule.onNodeWithTag("candidate_select_${devCandidate.id}").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("tool_delete_selected_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Delete").performClick()
+        composeRule.waitForIdle()
+        assertEquals(setOf(devCandidate.id), deletedIds)
+    }
+
+    @Test
+    fun deviceBrowserScreenSupportsCompressZipAndPlaylistMenuActions() {
+        val mediaFile = File(tempSharedRoot, "track.mp3").apply { writeBytes(ByteArray(2048)) }
+        val info = FileTypeRegistry.classify(mediaFile.name)
+        val entry = FileEntry(
+            id = "dev_track",
+            name = mediaFile.name,
+            category = info.category,
+            mimeType = info.mimeType,
+            sizeBytes = mediaFile.length(),
+            modifiedAt = mediaFile.lastModified(),
+            addedAt = mediaFile.lastModified(),
+            deviceFilePath = mediaFile.canonicalPath
+        )
+        val browserState = DeviceBrowserUiState(
+            isOpen = true,
+            availableRoots = listOf(tempSharedRoot),
+            rootDir = tempSharedRoot,
+            currentDir = tempSharedRoot,
+            breadcrumbs = listOf(tempSharedRoot),
+            nodes = listOf(
+                DeviceDirectoryNode(
+                    path = mediaFile.canonicalPath,
+                    name = mediaFile.name,
+                    isDirectory = false,
+                    sizeBytes = mediaFile.length(),
+                    modifiedAt = mediaFile.lastModified(),
+                    entry = entry
+                )
+            )
+        )
+        var playlistRequestedFor: FileEntry? = null
+        var zipRequestedName: String? = null
+        composeRule.setContent {
+            PdPlayerTheme(themeMode = ThemeMode.DARK) {
+                DeviceBrowserScreen(
+                    state = browserState,
+                    permissionStatus = StoragePermissionStatus.GRANTED,
+                    onRequestStoragePermission = {},
+                    onNavigateInto = {},
+                    onNavigateBreadcrumb = {},
+                    onNavigateUp = {},
+                    onSwitchRoot = {},
+                    onRefresh = {},
+                    onSetSort = { _, _ -> },
+                    onLoadMore = {},
+                    onCreateFolder = {},
+                    onRenameNode = { _, _ -> },
+                    onCopyPaths = { _, _ -> },
+                    onMovePaths = { _, _ -> },
+                    onDeletePaths = {},
+                    onCopyToAppLibrary = {},
+                    onOpenFile = {},
+                    onToggleFavorite = {},
+                    onShareFiles = {},
+                    onComputeSha256 = { null },
+                    loadThumbnail = { null },
+                    listSubdirectories = { emptyList() },
+                    onClose = {},
+                    onCompressZip = { _, name -> zipRequestedName = name },
+                    onAddToPlaylist = { playlistRequestedFor = it }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("file_menu_button_${entry.id}").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Add to playlist").performClick()
+        composeRule.waitForIdle()
+        assertEquals(entry.id, playlistRequestedFor?.id)
+
+        composeRule.onNodeWithTag("file_menu_button_${entry.id}").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Compress to ZIP").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Save").performClick()
+        composeRule.waitForIdle()
+        assertEquals("track.zip", zipRequestedName)
     }
 }

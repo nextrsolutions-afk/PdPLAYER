@@ -48,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -98,12 +99,18 @@ fun LargeFilesScreen(
     }
 
     val manageableSelectedIds = remember(selectedIds, sortedResults) {
-        sortedResults.filter { it.id in selectedIds && it.libraryFileId != null }
-            .mapNotNull { it.libraryFileId }
+        sortedResults.filter { it.id in selectedIds }
+            .map { it.libraryFileId ?: it.id }
             .toSet()
     }
-    val movableLibraryIds = remember(manageableSelectedIds) {
-        manageableSelectedIds.filterNot { it.startsWith("dev_") }.toSet()
+    val movableLibraryIds = remember(selectedIds, sortedResults) {
+        sortedResults.filter { it.id in selectedIds }
+            .mapNotNull { it.libraryFileId }
+            .filterNot { it.startsWith("dev_") }
+            .toSet()
+    }
+    val hasDeviceSelection = remember(manageableSelectedIds) {
+        manageableSelectedIds.any { it.startsWith("dev_") }
     }
 
     Column(
@@ -138,7 +145,10 @@ fun LargeFilesScreen(
                         Icon(Icons.Filled.DriveFileMove, contentDescription = "Move selected")
                     }
                 }
-                IconButton(onClick = { showDeleteConfirm = true }) {
+                IconButton(
+                    onClick = { showDeleteConfirm = true },
+                    modifier = Modifier.testTag("tool_delete_selected_button")
+                ) {
                     Icon(Icons.Filled.Delete, contentDescription = "Delete selected", tint = MaterialTheme.colorScheme.error)
                 }
             } else {
@@ -256,10 +266,18 @@ fun LargeFilesScreen(
 
     if (showDeleteConfirm) {
         ConfirmDialog(
-            title = "Move ${manageableSelectedIds.size} large file(s) to Recycle Bin?",
-            message = "App-owned copies move to the Recycle Bin where you can restore or permanently delete them. External links are unlinked without deleting originals.",
+            title = if (hasDeviceSelection) {
+                "Delete ${manageableSelectedIds.size} selected large file(s)?"
+            } else {
+                "Move ${manageableSelectedIds.size} large file(s) to Recycle Bin?"
+            },
+            message = if (hasDeviceSelection) {
+                "Shared device files are permanently deleted from storage. App-owned copies move to the Recycle Bin."
+            } else {
+                "App-owned copies move to the Recycle Bin where you can restore or permanently delete them. External links are unlinked without deleting originals."
+            },
             isDestructive = true,
-            confirmLabel = "Move to Bin",
+            confirmLabel = if (hasDeviceSelection) "Delete" else "Move to Bin",
             onCancel = { showDeleteConfirm = false },
             onConfirm = {
                 showDeleteConfirm = false
@@ -362,7 +380,8 @@ fun CandidateFileRow(
                 .clip(RoundedCornerShape(8.dp))
                 .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.background)
                 .border(1.5.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp))
-                .clickable(onClick = onToggleSelect),
+                .clickable(onClick = onToggleSelect)
+                .testTag("candidate_select_${candidate.id}"),
             contentAlignment = Alignment.Center
         ) {
             if (selected) {

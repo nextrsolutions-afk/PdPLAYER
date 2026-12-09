@@ -8,7 +8,7 @@
     <string name="pick_up_where_left_off">Pick up where you left off</string>
     <string name="recently_added">Recently added</string>
     <string name="empty_library_title">Your library is ready</string>
-    <string name="empty_library_subtitle">Add music or video files from Files. PD PLAYER will keep a private copy in its local library.</string>
+    <string name="empty_library_subtitle">Grant storage access to discover device media automatically, or import files into your local PD PLAYER library.</string>
     <string name="tab_home">Home</string>
     <string name="tab_videos">Videos</string>
     <string name="tab_music">Music</string>

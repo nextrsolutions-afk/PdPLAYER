@@ -84,9 +84,12 @@ fun DuplicatesScreen(
 
     val manageableIds = remember(state.groups, selectedIds) {
         state.groups.flatMap { it.files }
-            .filter { it.id in selectedIds && it.libraryFileId != null }
-            .mapNotNull { it.libraryFileId }
+            .filter { it.id in selectedIds }
+            .map { it.libraryFileId ?: it.id }
             .toSet()
+    }
+    val hasDeviceSelection = remember(manageableIds) {
+        manageableIds.any { it.startsWith("dev_") }
     }
 
     Column(
@@ -298,13 +301,22 @@ fun DuplicatesScreen(
 
     if (showConfirmDelete) {
         ConfirmDialog(
-            title = "Move ${manageableIds.size} selected copy/copies to Recycle Bin?",
-            message = if (allCopiesSelectedWarning) {
-                "You selected ALL copies in one or more groups. Verify you want to move them to the Recycle Bin."
+            title = if (hasDeviceSelection) {
+                "Delete ${manageableIds.size} selected copy/copies?"
             } else {
-                "Selected copies will move to PD PLAYER's Recycle Bin."
+                "Move ${manageableIds.size} selected copy/copies to Recycle Bin?"
             },
-            confirmLabel = "Move to Bin",
+            message = buildString {
+                if (allCopiesSelectedWarning) {
+                    append("You selected ALL copies in one or more groups. ")
+                }
+                if (hasDeviceSelection) {
+                    append("Shared device copies are permanently deleted from storage. App-owned copies move to the Recycle Bin.")
+                } else {
+                    append("Selected copies will move to PD PLAYER's Recycle Bin.")
+                }
+            },
+            confirmLabel = if (hasDeviceSelection) "Delete" else "Move to Bin",
             isDestructive = true,
             onCancel = { showConfirmDelete = false },
             onConfirm = {

@@ -669,7 +669,10 @@ class DeviceStorageScanner(
         rec: DiscoveredFileRecord,
         userState: DeviceFileUserState?
     ): FileEntry {
-        val id = "$DEVICE_ID_PREFIX${rec.canonicalPath.hashCode().toUInt().toString(16)}_${rec.name.hashCode().toUInt().toString(16)}"
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(rec.canonicalPath.toByteArray(Charsets.UTF_8))
+        val hex = digest.take(16).joinToString("") { "%02x".format(it) }
+        val id = "$DEVICE_ID_PREFIX$hex"
         return FileEntry(
             id = id,
             name = rec.name,

@@ -68,6 +68,7 @@ import com.example.model.MediaSort
 import com.example.ui.components.MediaFilterChipRow
 import com.example.ui.components.MediaGridCard
 import com.example.ui.components.MediaTile
+import com.example.ui.components.MediaTileAction
 
 @Composable
 fun MediaCategoryScreen(
@@ -77,6 +78,7 @@ fun MediaCategoryScreen(
     onOpenMedia: (List<MediaItem>, Int) -> Unit,
     onToggleFavorite: (String) -> Unit,
     thumbnailLoader: (suspend (MediaItem) -> Bitmap?)? = null,
+    onMenuAction: ((MediaItem, MediaTileAction) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var query by remember { mutableStateOf("") }
@@ -399,6 +401,9 @@ fun MediaCategoryScreen(
                             item = item,
                             onTap = { onOpenMedia(items, idx) },
                             onFavorite = { onToggleFavorite(item.id) },
+                            onMenuAction = onMenuAction?.let { handler ->
+                                { action -> handler(item, action) }
+                            },
                             thumbnailLoader = thumbnailLoader
                         )
                     }

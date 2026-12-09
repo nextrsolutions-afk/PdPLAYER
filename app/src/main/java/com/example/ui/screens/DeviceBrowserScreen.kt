@@ -137,7 +137,9 @@ fun DeviceBrowserScreen(
     onComputeSha256: suspend (FileEntry) -> String?,
     loadThumbnail: suspend (FileEntry) -> Bitmap?,
     listSubdirectories: suspend (File) -> List<File>,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onCompressZip: (FileEntry, String) -> Unit = { _, _ -> },
+    onAddToPlaylist: (FileEntry) -> Unit = {}
 ) {
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -151,6 +153,7 @@ fun DeviceBrowserScreen(
     var deleteConfirmPaths by remember { mutableStateOf<List<String>?>(null) }
     var transferDialog by remember { mutableStateOf<DeviceTransferDialogState?>(null) }
     var detailsEntry by remember { mutableStateOf<FileEntry?>(null) }
+    var compressTarget by remember { mutableStateOf<FileEntry?>(null) }
 
     val inSelectionMode = selectionActive || selectedPaths.isNotEmpty()
 
@@ -614,8 +617,8 @@ fun DeviceBrowserScreen(
                                             FileTileAction.COPY -> transferDialog = DeviceTransferDialogState(listOf(node.path), copyMode = true)
                                             FileTileAction.MOVE -> transferDialog = DeviceTransferDialogState(listOf(node.path), copyMode = false)
                                             FileTileAction.DUPLICATE -> onCopyToAppLibrary(entry)
-                                            FileTileAction.COMPRESS_ZIP -> onCopyToAppLibrary(entry)
-                                            FileTileAction.ADD_TO_PLAYLIST -> {}
+                                            FileTileAction.COMPRESS_ZIP -> compressTarget = entry
+                                            FileTileAction.ADD_TO_PLAYLIST -> onAddToPlaylist(entry)
                                             FileTileAction.DELETE -> deleteConfirmPaths = listOf(node.path)
                                         }
                                     }
@@ -683,8 +686,8 @@ fun DeviceBrowserScreen(
                                             FileTileAction.COPY -> transferDialog = DeviceTransferDialogState(listOf(node.path), copyMode = true)
                                             FileTileAction.MOVE -> transferDialog = DeviceTransferDialogState(listOf(node.path), copyMode = false)
                                             FileTileAction.DUPLICATE -> onCopyToAppLibrary(entry)
-                                            FileTileAction.COMPRESS_ZIP -> onCopyToAppLibrary(entry)
-                                            FileTileAction.ADD_TO_PLAYLIST -> {}
+                                            FileTileAction.COMPRESS_ZIP -> compressTarget = entry
+                                            FileTileAction.ADD_TO_PLAYLIST -> onAddToPlaylist(entry)
                                             FileTileAction.DELETE -> deleteConfirmPaths = listOf(node.path)
                                         }
                                     }
@@ -781,6 +784,20 @@ fun DeviceBrowserScreen(
             folderPathLabel = entry.deviceFilePath ?: "Shared storage",
             onComputeSha256 = { onComputeSha256(entry) },
             onDismiss = { detailsEntry = null }
+        )
+    }
+
+    compressTarget?.let { target ->
+        val defaultZip = "${target.name.substringBeforeLast('.', target.name)}.zip"
+        TextPromptDialog(
+            title = "Compress to ZIP archive",
+            label = "Archive filename",
+            initialValue = defaultZip,
+            onCancel = { compressTarget = null },
+            onSave = { archiveName ->
+                compressTarget = null
+                onCompressZip(target, archiveName)
+            }
         )
     }
 }

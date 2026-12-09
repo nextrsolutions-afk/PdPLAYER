@@ -417,6 +417,7 @@ fun FileManagerScreen(
     fun handleMediaMenuAction(item: MediaItem, entry: FileEntry, action: MediaTileAction) {
         when (action) {
             MediaTileAction.DETAILS -> detailsEntry = entry
+            MediaTileAction.SHARE -> onShareFiles?.invoke(listOf(entry))
             MediaTileAction.RENAME -> {
                 val base = item.name.substringBeforeLast('.', item.name)
                 textDialog = FileTextDialog.RenameEntry(entry, base)

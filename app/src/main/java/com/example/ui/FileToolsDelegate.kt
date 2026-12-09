@@ -207,14 +207,20 @@ class FileToolsDelegate(
 
     fun removeDeletedIdsFromScanResults(deletedIds: Set<String>) {
         _largeFiles.value = _largeFiles.value.copy(
-            results = _largeFiles.value.results.filterNot { it.libraryFileId in deletedIds }
+            results = _largeFiles.value.results.filterNot {
+                it.id in deletedIds || it.libraryFileId in deletedIds
+            }
         )
         _oldMedia.value = _oldMedia.value.copy(
-            results = _oldMedia.value.results.filterNot { it.libraryFileId in deletedIds }
+            results = _oldMedia.value.results.filterNot {
+                it.id in deletedIds || it.libraryFileId in deletedIds
+            }
         )
         _duplicates.value = _duplicates.value.copy(
             groups = _duplicates.value.groups.mapNotNull { group ->
-                val remaining = group.files.filterNot { it.libraryFileId in deletedIds }
+                val remaining = group.files.filterNot {
+                    it.id in deletedIds || it.libraryFileId in deletedIds
+                }
                 if (remaining.size >= 2) group.copy(files = remaining) else null
             }
         )
@@ -328,7 +334,12 @@ class FileToolsDelegate(
         }
     }
 
-    fun createZipInLibrary(entryIds: Set<String>, zipName: String, targetFolderId: String = ROOT_FOLDER_ID) {
+    fun createZipInLibrary(
+        entryIds: Set<String>,
+        zipName: String,
+        targetFolderId: String = ROOT_FOLDER_ID,
+        extraEntries: List<FileEntry> = emptyList()
+    ) {
         archiveJob?.cancel()
         archiveJob = scope.launch {
             try {
@@ -338,7 +349,8 @@ class FileToolsDelegate(
                     targetFolderId = targetFolderId,
                     onProgress = { prog ->
                         _archive.value = _archive.value.copy(progress = prog)
-                    }
+                    },
+                    extraEntries = extraEntries
                 )
                 _archive.value = _archive.value.copy(progress = ArchiveProgress(isRunning = false))
                 showToast("Created ${created.name}")

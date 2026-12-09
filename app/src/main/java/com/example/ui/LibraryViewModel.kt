@@ -55,6 +55,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
 
 data class MediaTrackOption(
@@ -572,7 +573,22 @@ class LibraryViewModel internal constructor(
     fun openFileEntry(entry: FileEntry) {
         val kind = entry.mediaKindOrNull
         if (kind != null) {
-            val folderQueue = if (entry.isDeviceFile) emptyList() else libraryState.value.itemsFor(folderId = entry.folderId)
+            val folderQueue = if (entry.isDeviceFile) {
+                val parentPath = entry.deviceFilePath?.let { File(it).parent }
+                if (parentPath != null) {
+                    libraryState.value.discoveredFiles
+                        .filter { candidate ->
+                            candidate.mediaKindOrNull == kind &&
+                                candidate.deviceFilePath?.let { File(it).parent == parentPath } == true
+                        }
+                        .sortedBy { it.name.lowercase(Locale.ROOT) }
+                        .mapNotNull { it.toMediaItemOrNull() }
+                } else {
+                    emptyList()
+                }
+            } else {
+                libraryState.value.itemsFor(folderId = entry.folderId)
+            }
             val queue = if (folderQueue.any { it.id == entry.id }) folderQueue else libraryState.value.allMediaItems
             val idx = queue.indexOfFirst { it.id == entry.id }
             if (idx >= 0) {

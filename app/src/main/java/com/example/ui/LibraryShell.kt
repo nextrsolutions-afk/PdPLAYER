@@ -82,11 +82,17 @@ import com.example.model.FileEntry
 import com.example.model.MediaItem
 import com.example.model.MediaKind
 import com.example.model.ROOT_FOLDER_ID
+import com.example.ui.components.AddToPlaylistDialog
 import com.example.ui.components.ApkInspectorDialog
+import com.example.ui.components.ConfirmDialog
+import com.example.ui.components.DetailsBottomSheet
 import com.example.ui.components.ExternalViewerFallbackDialog
 import com.example.ui.components.ImportBottomSheet
 import com.example.ui.components.ImportingProgressDialog
 import com.example.ui.components.LibraryLoadingSkeleton
+import com.example.ui.components.MediaTileAction
+import com.example.ui.components.MoveToFolderDialog
+import com.example.ui.components.TextPromptDialog
 import com.example.ui.components.rememberReducedMotion
 import com.example.ui.screens.ArchiveManagerScreen
 import com.example.ui.screens.DeviceBrowserScreen
@@ -165,6 +171,12 @@ fun LibraryShell(
     var activeToolRoute by remember { mutableStateOf<FileToolRoute?>(null) }
     var requestedCategoryFilter by remember { mutableStateOf<FileCategory?>(null) }
     var requestedDiscoveredFilter by remember { mutableStateOf<DiscoveredFilterCategory?>(null) }
+    var shellPlaylistTargetId by remember { mutableStateOf<String?>(null) }
+    var showNewShellPlaylistDialog by remember { mutableStateOf(false) }
+    var categoryDetailsItem by remember { mutableStateOf<MediaItem?>(null) }
+    var categoryRenameItem by remember { mutableStateOf<MediaItem?>(null) }
+    var categoryMoveItem by remember { mutableStateOf<MediaItem?>(null) }
+    var categoryDeleteItem by remember { mutableStateOf<MediaItem?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     val openMediaWithPermissions: (List<MediaItem>, Int) -> Unit = { queue, idx ->
@@ -348,7 +360,28 @@ fun LibraryShell(
                                             onImportClick = { importSheetTargetFolder = ROOT_FOLDER_ID },
                                             onOpenMedia = openMediaWithPermissions,
                                             onToggleFavorite = { viewModel.toggleFavorite(it) },
-                                            thumbnailLoader = viewModel::loadThumbnail
+                                            thumbnailLoader = viewModel::loadThumbnail,
+                                            onMenuAction = { item, action ->
+                                                when (action) {
+                                                    MediaTileAction.DETAILS -> categoryDetailsItem = item
+                                                    MediaTileAction.SHARE -> {
+                                                        state.allAccessibleFiles.find { it.id == item.id }
+                                                            ?.let { shareEntries(listOf(it)) }
+                                                            ?: viewModel.showToast("This file cannot be shared.")
+                                                    }
+                                                    MediaTileAction.RENAME -> categoryRenameItem = item
+                                                    MediaTileAction.DUPLICATE -> viewModel.duplicateItem(item.id)
+                                                    MediaTileAction.MOVE -> categoryMoveItem = item
+                                                    MediaTileAction.ADD_TO_PLAYLIST -> shellPlaylistTargetId = item.id
+                                                    MediaTileAction.DELETE -> {
+                                                        if (!state.preferences.confirmBeforeDelete) {
+                                                            viewModel.deleteItems(setOf(item.id))
+                                                        } else {
+                                                            categoryDeleteItem = item
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         )
                                         LibraryTab.MUSIC -> MediaCategoryScreen(
                                             state = state,
@@ -356,7 +389,28 @@ fun LibraryShell(
                                             onImportClick = { importSheetTargetFolder = ROOT_FOLDER_ID },
                                             onOpenMedia = openMediaWithPermissions,
                                             onToggleFavorite = { viewModel.toggleFavorite(it) },
-                                            thumbnailLoader = viewModel::loadThumbnail
+                                            thumbnailLoader = viewModel::loadThumbnail,
+                                            onMenuAction = { item, action ->
+                                                when (action) {
+                                                    MediaTileAction.DETAILS -> categoryDetailsItem = item
+                                                    MediaTileAction.SHARE -> {
+                                                        state.allAccessibleFiles.find { it.id == item.id }
+                                                            ?.let { shareEntries(listOf(it)) }
+                                                            ?: viewModel.showToast("This file cannot be shared.")
+                                                    }
+                                                    MediaTileAction.RENAME -> categoryRenameItem = item
+                                                    MediaTileAction.DUPLICATE -> viewModel.duplicateItem(item.id)
+                                                    MediaTileAction.MOVE -> categoryMoveItem = item
+                                                    MediaTileAction.ADD_TO_PLAYLIST -> shellPlaylistTargetId = item.id
+                                                    MediaTileAction.DELETE -> {
+                                                        if (!state.preferences.confirmBeforeDelete) {
+                                                            viewModel.deleteItems(setOf(item.id))
+                                                        } else {
+                                                            categoryDeleteItem = item
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         )
                                         LibraryTab.FILES -> FileManagerScreen(
                                             state = state,
@@ -474,7 +528,18 @@ fun LibraryShell(
                         onComputeSha256 = { entry -> viewModel.computeFileSha256(entry.id) },
                         loadThumbnail = viewModel.fileTools::loadThumbnail,
                         listSubdirectories = viewModel.fileTools::listSubdirectoriesForPicker,
-                        onClose = viewModel.fileTools::closeDeviceBrowser
+                        onClose = viewModel.fileTools::closeDeviceBrowser,
+                        onCompressZip = { entry, zipName ->
+                            viewModel.fileTools.createZipInLibrary(
+                                entryIds = setOf(entry.id),
+                                zipName = zipName,
+                                targetFolderId = ROOT_FOLDER_ID,
+                                extraEntries = listOf(entry)
+                            )
+                        },
+                        onAddToPlaylist = { entry ->
+                            shellPlaylistTargetId = entry.id
+                        }
                     )
                 }
             }
@@ -753,6 +818,91 @@ fun LibraryShell(
 
         if (importing) {
             ImportingProgressDialog(onCancel = { viewModel.cancelImport() })
+        }
+
+        categoryDetailsItem?.let { item ->
+            DetailsBottomSheet(
+                item = item,
+                onDismiss = { categoryDetailsItem = null }
+            )
+        }
+
+        categoryRenameItem?.let { item ->
+            val initialBase = item.name.substringBeforeLast('.', item.name)
+            TextPromptDialog(
+                title = "Rename media",
+                label = "New name",
+                initialValue = initialBase,
+                onCancel = { categoryRenameItem = null },
+                onSave = { newName ->
+                    val id = item.id
+                    categoryRenameItem = null
+                    viewModel.renameItem(id, newName)
+                }
+            )
+        }
+
+        categoryMoveItem?.let { item ->
+            MoveToFolderDialog(
+                folders = state.folders,
+                folderPathProvider = { state.folderPath(it) },
+                onCancel = { categoryMoveItem = null },
+                onSelect = { folderId ->
+                    val id = item.id
+                    categoryMoveItem = null
+                    viewModel.moveItems(setOf(id), folderId)
+                }
+            )
+        }
+
+        categoryDeleteItem?.let { item ->
+            ConfirmDialog(
+                title = if (item.isDeviceFile) "Delete ${item.name} permanently?" else "Delete ${item.name}?",
+                message = when {
+                    item.isLinkedExternal -> "This unlinks the external file reference without deleting the original file."
+                    item.isDeviceFile -> "This permanently removes the file from shared device storage."
+                    else -> "This moves the file to PD PLAYER's Recycle Bin."
+                },
+                confirmLabel = if (item.isDeviceFile) "Delete" else if (item.isLinkedExternal) "Unlink" else "Move to Bin",
+                isDestructive = true,
+                onCancel = { categoryDeleteItem = null },
+                onConfirm = {
+                    val id = item.id
+                    categoryDeleteItem = null
+                    viewModel.deleteItems(setOf(id))
+                }
+            )
+        }
+
+        shellPlaylistTargetId?.let { targetId ->
+            AddToPlaylistDialog(
+                playlists = state.playlists,
+                onCancel = { shellPlaylistTargetId = null },
+                onSelectPlaylist = { playlistId ->
+                    shellPlaylistTargetId = null
+                    viewModel.addToPlaylist(playlistId, targetId)
+                },
+                onCreateNew = {
+                    showNewShellPlaylistDialog = true
+                }
+            )
+        }
+
+        if (showNewShellPlaylistDialog) {
+            val targetId = shellPlaylistTargetId
+            TextPromptDialog(
+                title = "New playlist",
+                label = "Playlist name",
+                onCancel = { showNewShellPlaylistDialog = false },
+                onSave = { name ->
+                    showNewShellPlaylistDialog = false
+                    shellPlaylistTargetId = null
+                    viewModel.createPlaylist(
+                        name = name,
+                        initialIds = if (targetId != null) listOf(targetId) else emptyList()
+                    )
+                }
+            )
         }
     }
 }

@@ -16,7 +16,6 @@
         android:maxSdkVersion="29" />
 
     <queries>
-        <provider android:authorities="androidx.car.app.connection" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />

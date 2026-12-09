@@ -60,6 +60,7 @@ import com.example.ui.theme.JetBrainsMonoFamily
 
 enum class MediaTileAction(val label: String) {
     DETAILS("Details"),
+    SHARE("Share"),
     RENAME("Rename"),
     DUPLICATE("Make a copy"),
     MOVE("Move to folder"),

@@ -10,6 +10,6 @@
     kotlinx.serialization.KSerializer serializer();
 }
 
-# Media3 ExoPlayer & MediaSession
--keep class androidx.media3.** { *; }
+# Media3 ExoPlayer & MediaSession (consumer rules are bundled in Media3 AARs)
+-keep class com.example.player.PlaybackService { *; }
 -dontwarn androidx.media3.**

@@ -88,12 +88,18 @@ fun OldMediaScreen(
     }
 
     val manageableIds = remember(selectedIds, sortedResults) {
-        sortedResults.filter { it.id in selectedIds && it.libraryFileId != null }
-            .mapNotNull { it.libraryFileId }
+        sortedResults.filter { it.id in selectedIds }
+            .map { it.libraryFileId ?: it.id }
             .toSet()
     }
-    val movableLibraryIds = remember(manageableIds) {
-        manageableIds.filterNot { it.startsWith("dev_") }.toSet()
+    val movableLibraryIds = remember(selectedIds, sortedResults) {
+        sortedResults.filter { it.id in selectedIds }
+            .mapNotNull { it.libraryFileId }
+            .filterNot { it.startsWith("dev_") }
+            .toSet()
+    }
+    val hasDeviceSelection = remember(manageableIds) {
+        manageableIds.any { it.startsWith("dev_") }
     }
 
     Column(
@@ -243,9 +249,17 @@ fun OldMediaScreen(
 
     if (showDeleteConfirm) {
         ConfirmDialog(
-            title = "Move ${manageableIds.size} media file(s) to Recycle Bin?",
-            message = "App-owned copies move to the Recycle Bin where you can restore them anytime.",
-            confirmLabel = "Move to Bin",
+            title = if (hasDeviceSelection) {
+                "Delete ${manageableIds.size} selected media file(s)?"
+            } else {
+                "Move ${manageableIds.size} media file(s) to Recycle Bin?"
+            },
+            message = if (hasDeviceSelection) {
+                "Shared device files are permanently deleted from storage. App-owned copies move to the Recycle Bin."
+            } else {
+                "App-owned copies move to the Recycle Bin where you can restore them anytime."
+            },
+            confirmLabel = if (hasDeviceSelection) "Delete" else "Move to Bin",
             isDestructive = true,
             onCancel = { showDeleteConfirm = false },
             onConfirm = {
