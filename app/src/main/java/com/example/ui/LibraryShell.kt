@@ -201,7 +201,9 @@ fun LibraryShell(
     }
 
     val openEntryWithPermissions: (FileEntry) -> Unit = { entry ->
-        if (entry.category == FileCategory.AUDIO && state.preferences.backgroundAudioEnabled) {
+        val detectedCategory = FileTypeRegistry.classify(entry.name, entry.mimeType).category
+        val isAudio = entry.category == FileCategory.AUDIO || detectedCategory == FileCategory.AUDIO
+        if (isAudio && state.preferences.backgroundAudioEnabled) {
             onEnsureNotificationPermissionIfNeeded(MediaKind.AUDIO)
         }
         viewModel.openFileEntry(entry)
