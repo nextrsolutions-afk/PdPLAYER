@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -38,7 +37,7 @@ import androidx.compose.ui.unit.dp
 fun ImportBottomSheet(
     onDismiss: () -> Unit,
     onPickPhotosAndVideos: () -> Unit,
-    onPickFiles: () -> Unit,
+    onBrowseDeviceStorage: () -> Unit,
     onImportFolderCopy: () -> Unit,
     onLinkExternalFolder: () -> Unit
 ) {
@@ -72,13 +71,13 @@ fun ImportBottomSheet(
             )
 
             ImportOptionRow(
-                icon = Icons.Filled.AttachFile,
-                title = "Choose files (Documents, Audio, ZIP, APK)",
-                subtitle = "Import any supported file via Android Storage Access Framework.",
-                testTag = "import_files_option",
+                icon = Icons.Filled.FolderOpen,
+                title = "Browse device storage",
+                subtitle = "Open the full file manager to browse, search, play, copy, move, rename, share, or delete accessible files.",
+                testTag = "browse_device_storage_option",
                 onClick = {
                     onDismiss()
-                    onPickFiles()
+                    onBrowseDeviceStorage()
                 }
             )
 
