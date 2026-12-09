@@ -1189,6 +1189,5 @@ class LibraryViewModel internal constructor(
         } else {
             persistScope.cancel()
         }
-        super.onCleared()
     }
 }
