@@ -124,8 +124,8 @@ private class PrivateVaultRepository(context: Context) {
         check(!hasVaultData) {
             "The encryption key is missing while encrypted files still exist. New keys were not generated to protect your data."
         }
-        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
-            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        val keyAuthenticators = KeyProperties.AUTH_BIOMETRIC_STRONG or
+            KeyProperties.AUTH_DEVICE_CREDENTIAL
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         generator.init(
             KeyGenParameterSpec.Builder(
@@ -136,7 +136,7 @@ private class PrivateVaultRepository(context: Context) {
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setRandomizedEncryptionRequired(true)
                 .setUserAuthenticationRequired(true)
-                .setUserAuthenticationParameters(KEY_AUTH_VALIDITY_SECONDS, authenticators)
+                .setUserAuthenticationParameters(KEY_AUTH_VALIDITY_SECONDS, keyAuthenticators)
                 .setInvalidatedByBiometricEnrollment(false)
                 .build()
         )
