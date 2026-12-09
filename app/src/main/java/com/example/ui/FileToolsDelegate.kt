@@ -145,24 +145,7 @@ class FileToolsDelegate(
         scope.launch {
             try {
                 val snap = repository.state.value
-                val (stats, recentDev, largestDev) = withContext(Dispatchers.IO) {
-                    if (snap.permissionStatus.isGranted) {
-                        Triple(
-                            repository.deviceIndex.queryStats(),
-                            repository.deviceIndex.queryTopRecent(10),
-                            repository.deviceIndex.queryTopLargest(10)
-                        )
-                    } else {
-                        Triple(null, emptyList(), emptyList())
-                    }
-                }
-                _storageOverview.value = repository.storageAnalyzer.analyze(
-                    libraryState = snap,
-                    deviceStats = stats,
-                    recentDeviceFiles = recentDev,
-                    largestDeviceFiles = largestDev,
-                    hasAllFilesPermission = snap.permissionStatus.isGranted
-                )
+                _storageOverview.value = repository.storageAnalyzer.analyze(snap)
             } catch (e: Exception) {
                 showToast("Could not analyze storage: ${e.message ?: "Error"}")
             }
