@@ -1,19 +1,19 @@
 [versions]
 agp = "9.4.1"
 kotlin = "2.5.0"
-coreKtx = "1.16.0"
-lifecycle = "2.9.0"
-activityCompose = "1.10.1"
-composeBom = "2025.05.00"
+coreKtx = "1.19.1"
+lifecycle = "2.11.1"
+activityCompose = "1.13.0"
+composeBom = "2026.12.00"
 # Unused: custom BackHandler navigation is used instead of Navigation Compose
 # navigationCompose = "2.9.0"
-kotlinxSerializationJson = "1.8.1"
-kotlinxCoroutines = "1.10.2"
+kotlinxSerializationJson = "1.13.0"
+kotlinxCoroutines = "1.11.0"
 media3 = "1.11.1"
 documentfile = "1.1.0"
 junit = "4.13.2"
-robolectric = "4.14.1"
-testCore = "1.6.1"
+robolectric = "4.18.1"
+testCore = "1.7.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
