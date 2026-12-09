@@ -784,6 +784,18 @@ class DeviceStorageDiscoveryRobolectricTest {
         assertTrue(sourceDir.exists())
         assertTrue(File(sourceDir, "readable.txt").readText() == "preserve this source file")
         assertFalse(File(destination, "source_with_link").exists())
+
+        val rootLink = File(tempSharedRoot, "source_root_link")
+        try {
+            Files.createSymbolicLink(rootLink.toPath(), externalDir.toPath())
+        } catch (error: Exception) {
+            org.junit.Assume.assumeNoException(error)
+        }
+        val rootLinkResult = scanner.copyFiles(listOf(rootLink), destination)
+        assertEquals(0, rootLinkResult.succeededCount)
+        assertTrue(rootLinkResult.errors.isNotEmpty())
+        assertFalse(File(destination, "source_root_link").exists())
+        assertTrue(File(externalDir, "outside.txt").exists())
     }
 
 }
