@@ -405,7 +405,7 @@ class PdPlayerUiRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("File manager").assertIsDisplayed()
 
-        composeRule.onNodeWithTag("nav_tab_settings").performClick()
+        composeRule.onNodeWithTag("open_settings_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_list").assertIsDisplayed()
     }
