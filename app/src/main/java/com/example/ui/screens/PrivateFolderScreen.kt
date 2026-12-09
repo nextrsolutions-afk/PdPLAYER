@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
@@ -53,7 +54,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.annotation.RequiresApi
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -99,7 +99,7 @@ private class PrivateVaultRepository(context: Context) {
     private val indexFile = File(vaultDirectory, "vault-index.bin")
     private val json = Json { ignoreUnknownKeys = true }
 
-    @RequiresApi(Build.VERSION_CODES.R)
+    @SuppressLint("NewApi")
     fun ensureKeyExists() {
         check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             "Protected Private Folder requires Android 11 or later."
@@ -494,7 +494,6 @@ fun PrivateFolderScreen(onBack: () -> Unit) {
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.R)
     fun authenticate() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             status = "Protected Private Folder requires Android 11 or later."
