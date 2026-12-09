@@ -859,6 +859,7 @@ fun LibraryShell(
                 onResetSubtitleSync = { viewModel.resetSubtitleSync() },
                 onUpdatePreferences = { viewModel.updatePreferences(it) },
                 onEnterPip = onEnterPip,
+                onAddBookmark = { viewModel.toggleCurrentPlaybackBookmark() },
                 onRetry = { viewModel.retryCurrentPlayback() },
                 onSkipAfterError = { viewModel.skipAfterError() }
             )
