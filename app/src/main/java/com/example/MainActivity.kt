@@ -18,12 +18,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.util.UnstableApi
 import com.example.model.MediaKind
 import com.example.model.ROOT_FOLDER_ID
 import com.example.ui.LibraryShell
 import com.example.ui.LibraryViewModel
 import com.example.ui.theme.PdPlayerTheme
 
+@UnstableApi
 class MainActivity : ComponentActivity() {
 
     private val viewModel: LibraryViewModel by viewModels()
