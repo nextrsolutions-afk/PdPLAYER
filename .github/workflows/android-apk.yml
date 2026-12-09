@@ -32,6 +32,11 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Install Android SDK platform 37
+        run: |
+          yes | sdkmanager --licenses
+          sdkmanager "platforms;android-37"
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 
