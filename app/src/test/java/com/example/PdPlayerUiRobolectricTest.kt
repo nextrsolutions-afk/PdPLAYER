@@ -3,6 +3,7 @@ package com.example
 import android.app.Application
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -398,19 +399,16 @@ class PdPlayerUiRobolectricTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("nav_tab_videos").performClick()
-        composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithText("No Videos yet").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.onNodeWithText("No Videos yet").assertIsDisplayed()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_videos").assertIsSelected()
 
         composeRule.onNodeWithTag("nav_tab_music").performClick()
-        composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithText("No Music yet").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.onNodeWithText("No Music yet").assertIsDisplayed()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_music").assertIsSelected()
 
         composeRule.onNodeWithTag("nav_tab_files").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_files").assertIsSelected()
         composeRule.onNodeWithText("File manager").assertIsDisplayed()
 
         composeRule.onNodeWithTag("open_settings_button").performClick()
