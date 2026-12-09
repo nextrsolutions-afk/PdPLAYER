@@ -86,3 +86,18 @@ dependencies {
     testImplementation(platform(libs.androidx.compose.bom))
     testImplementation(libs.androidx.compose.ui.test.junit4)
 }
+
+// A deliberately small, deterministic JVM-only smoke suite for quick CI feedback.
+// Keep Android/Robolectric integration and security regression coverage in testDebugUnitTest.
+tasks.register<org.gradle.api.tasks.testing.Test>("testFastDebugUnitTest") {
+    group = "verification"
+    description = "Runs fast, pure JVM unit tests without starting Robolectric."
+    val fullTestTask = tasks.named<org.gradle.api.tasks.testing.Test>("testDebugUnitTest")
+    testClassesDirs = fullTestTask.get().testClassesDirs
+    classpath = fullTestTask.get().classpath
+    filter {
+        includeTestsMatching("com.example.PdPlayerUnitTest")
+    }
+    shouldRunAfter("testDebugUnitTest")
+}
+
