@@ -59,6 +59,11 @@ data class DeleteItemsResult(
     val deviceDeleteErrors: List<String> = emptyList()
 )
 
+data class RecycleBinDeleteResult(
+    val deletedCount: Int = 0,
+    val failedNames: List<String> = emptyList()
+)
+
 data class LibraryState(
     val ready: Boolean = false,
     val items: List<MediaItem> = emptyList(),
@@ -1437,31 +1442,52 @@ class LibraryRepository(
         }
     }
 
-    suspend fun deletePermanentlyFromRecycleBin(recycleIds: Set<String>) = withContext(Dispatchers.IO) {
+    suspend fun deletePermanentlyFromRecycleBin(
+        recycleIds: Set<String>
+    ): RecycleBinDeleteResult = withContext(Dispatchers.IO) {
         mutex.withLock {
             val current = _state.value
-            for (rec in current.recycleBin) {
-                if (rec.id in recycleIds) {
-                    storage.deleteRecycleFile(rec.recycledFileName)
+            val selected = current.recycleBin.filter { it.id in recycleIds }
+            val deletedIds = mutableSetOf<String>()
+            val failedNames = mutableListOf<String>()
+            for (rec in selected) {
+                if (storage.deleteRecycleFile(rec.recycledFileName)) {
+                    deletedIds.add(rec.id)
+                } else {
+                    failedNames.add(rec.entry.name)
                 }
             }
-            val updated = current.copy(
-                recycleBin = current.recycleBin.filterNot { it.id in recycleIds }
-            )
-            savePayload(updated)
-            _state.value = updated
+            if (deletedIds.isNotEmpty()) {
+                val updated = current.copy(
+                    recycleBin = current.recycleBin.filterNot { it.id in deletedIds }
+                )
+                savePayload(updated)
+                _state.value = updated
+            }
+            RecycleBinDeleteResult(deletedCount = deletedIds.size, failedNames = failedNames)
         }
     }
 
-    suspend fun emptyRecycleBin() = withContext(Dispatchers.IO) {
+    suspend fun emptyRecycleBin(): RecycleBinDeleteResult = withContext(Dispatchers.IO) {
         mutex.withLock {
             val current = _state.value
+            val deletedIds = mutableSetOf<String>()
+            val failedNames = mutableListOf<String>()
             for (rec in current.recycleBin) {
-                storage.deleteRecycleFile(rec.recycledFileName)
+                if (storage.deleteRecycleFile(rec.recycledFileName)) {
+                    deletedIds.add(rec.id)
+                } else {
+                    failedNames.add(rec.entry.name)
+                }
             }
-            val updated = current.copy(recycleBin = emptyList())
-            savePayload(updated)
-            _state.value = updated
+            if (deletedIds.isNotEmpty()) {
+                val updated = current.copy(
+                    recycleBin = current.recycleBin.filterNot { it.id in deletedIds }
+                )
+                savePayload(updated)
+                _state.value = updated
+            }
+            RecycleBinDeleteResult(deletedCount = deletedIds.size, failedNames = failedNames)
         }
     }
 
