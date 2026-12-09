@@ -543,8 +543,20 @@ class LibraryViewModel internal constructor(
 
     fun deleteItems(ids: Set<String>) {
         runLibraryAction {
-            repository.deleteItems(ids)
-            fileTools.removeDeletedIdsFromScanResults(ids)
+            val result = repository.deleteItems(ids)
+            fileTools.removeDeletedIdsFromScanResults(result.removedIds)
+            val messages = buildList {
+                if (result.removedIds.isNotEmpty()) {
+                    add("Removed ${result.removedIds.size} ${if (result.removedIds.size == 1) "item" else "items"}.")
+                }
+                if (result.recycleFailures.isNotEmpty()) {
+                    add("Could not move to Recycle Bin; kept in library: ${result.recycleFailures.joinToString()}.")
+                }
+                if (result.deviceDeleteErrors.isNotEmpty()) {
+                    add(result.deviceDeleteErrors.first())
+                }
+            }
+            _toastMessage.value = messages.joinToString(" ").ifBlank { "No files were removed." }
         }
     }
 
