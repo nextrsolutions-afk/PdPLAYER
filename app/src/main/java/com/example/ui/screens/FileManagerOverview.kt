@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.FolderLock
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
@@ -87,7 +88,8 @@ fun FileManagerOverviewContent(
     onDismissStorageBanner: (() -> Unit)? = null,
     onOpenDeviceBrowser: (() -> Unit)? = null,
     onSelectDiscoveredFilter: ((DiscoveredFilterCategory) -> Unit)? = null,
-    onCancelDeviceScan: (() -> Unit)? = null
+    onCancelDeviceScan: (() -> Unit)? = null,
+    onOpenPrivateFolder: (() -> Unit)? = null
 ) {
     val allFiles = state.allAccessibleFiles
     val (categoryCounts, categorySizes) = remember(state.files, state.discoveredFiles) {
@@ -351,6 +353,7 @@ fun FileManagerOverviewContent(
                 UtilityTile(Icons.Filled.History, "Old media", "By timestamp", Modifier.weight(1f), onOpenOldMedia)
                 UtilityTile(Icons.Filled.DeleteOutline, "Recycle Bin", "${state.recycleBin.size} items", Modifier.weight(1f), onOpenRecycleBin)
                 UtilityTile(Icons.Filled.Apps, "Installed apps", "Launch & info", Modifier.weight(1f), onOpenInstalledApps)
+                if (onOpenPrivateFolder != null) UtilityTile(Icons.Filled.FolderLock, "Private Folder", "Encrypted files", Modifier.weight(1f), onOpenPrivateFolder)
             }
         }
 
