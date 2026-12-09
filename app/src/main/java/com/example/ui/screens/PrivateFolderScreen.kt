@@ -9,6 +9,7 @@ import android.hardware.biometrics.BiometricPrompt
 import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
+import android.view.WindowManager
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
@@ -545,6 +546,19 @@ fun PrivateFolderScreen(onBack: () -> Unit) {
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    DisposableEffect(activity, unlocked) {
+        val window = activity?.window
+        val hadSecureFlag = window?.let {
+            (it.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+        } ?: false
+        if (unlocked) window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose {
+            if (unlocked && !hadSecureFlag) {
+                window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
     }
 
     LaunchedEffect(unlocked) {
