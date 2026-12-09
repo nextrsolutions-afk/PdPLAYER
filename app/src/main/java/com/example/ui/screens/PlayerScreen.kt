@@ -146,7 +146,8 @@ private sealed class GestureOverlayState {
     data class Action(val label: String) : GestureOverlayState()
 }
 
-@OptIn(ExperimentalMaterial3Api::class, UnstableApi::class)
+@UnstableApi
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlayerScreen(
     state: PlayerUiState,
