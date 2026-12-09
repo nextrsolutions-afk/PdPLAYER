@@ -1188,6 +1188,26 @@ class LibraryViewModel internal constructor(
         }
     }
 
+    fun toggleCurrentPlaybackBookmark() {
+        val controller = _controllerFlow.value ?: return
+        val item = _playerState.value.currentItem ?: return
+        val position = controller.currentPosition.coerceAtLeast(0L)
+        val wasSaved = item.playbackBookmarksMs.any { (it - position) in -1_500L..1_500L }
+        viewModelScope.launch {
+            val bookmarks = repository.togglePlaybackBookmark(item.id, position)
+            val current = _playerState.value
+            val updatedQueue = current.queue.map { queued ->
+                if (queued.id == item.id) queued.copy(playbackBookmarksMs = bookmarks) else queued
+            }
+            _playerState.value = current.copy(queue = updatedQueue)
+            _toastMessage.value = if (wasSaved) {
+                "Playback bookmark removed."
+            } else {
+                "Playback bookmark saved at " + com.example.model.formatDuration(position) + "."
+            }
+        }
+    }
+
     fun persistCurrentPosition(force: Boolean = true) {
         val controller = _controllerFlow.value ?: return
         val item = _playerState.value.currentItem ?: return
