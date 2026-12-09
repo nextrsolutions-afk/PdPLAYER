@@ -398,6 +398,7 @@ class PdPlayerUiRobolectricTest {
         }
         composeRule.waitForIdle()
 
+        // Validate navigation selection independently of device-specific empty-state content.
         composeRule.onNodeWithTag("nav_tab_videos").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("nav_tab_videos").assertIsSelected()
