@@ -89,6 +89,7 @@ data class PlayerUiState(
     val subtitleOffsetMs: Long = 0L,
     val activeSubtitleText: String? = null,
     val videoAspectRatio: Float = 16f / 9f,
+    val audioSessionId: Int = 0,
     val errorMessage: String? = null
 ) {
     val currentItem: MediaItem?
@@ -141,6 +142,11 @@ class LibraryViewModel internal constructor(
     private var pendingPlayRequest: Pair<List<MediaItem>, Int>? = null
 
     private val playerListener = object : Player.Listener {
+        @androidx.media3.common.util.UnstableApi
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            _playerState.value = _playerState.value.copy(audioSessionId = audioSessionId)
+        }
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _playerState.value = _playerState.value.copy(isPlaying = isPlaying)
             if (isPlaying) {
