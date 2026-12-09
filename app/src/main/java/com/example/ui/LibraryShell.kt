@@ -78,6 +78,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.media3.common.util.UnstableApi
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.DiscoveredFilterCategory
 import com.example.model.FileCategory
@@ -141,6 +142,7 @@ private enum class FileToolRoute {
     INSTALLED_APPS
 }
 
+@UnstableApi
 @Composable
 fun LibraryShell(
     viewModel: LibraryViewModel,
