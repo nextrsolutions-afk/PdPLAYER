@@ -273,6 +273,28 @@ fun LibraryShell(
                             SnackbarHost(snackbarHostState)
                         }
                     },
+                    topBar = {
+                        if (!hasFullscreenOverlay) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(
+                                    onClick = { currentTabName = LibraryTab.SETTINGS.name },
+                                    modifier = Modifier.testTag("open_settings_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Tune,
+                                        contentDescription = "Settings",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    },
                     bottomBar = {
                         if (!useRail) {
                             Column {
@@ -286,7 +308,7 @@ fun LibraryShell(
                                     containerColor = MaterialTheme.colorScheme.surfaceVariant,
                                     windowInsets = WindowInsets.navigationBars
                                 ) {
-                                    LibraryTab.entries.forEach { tab ->
+                                    LibraryTab.entries.filter { it != LibraryTab.SETTINGS }.forEach { tab ->
                                         val selected = currentTab == tab
                                         NavigationBarItem(
                                             selected = selected,
