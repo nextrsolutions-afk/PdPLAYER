@@ -235,22 +235,15 @@ private class PrivateVaultRepository(context: Context) {
     }
 
     fun exportToUri(id: String, destinationUri: Uri) {
-        val record = readIndex().files.firstOrNull { it.id == id }
+        readIndex().files.firstOrNull { it.id == id }
             ?: error("Private file no longer exists.")
         val encryptedFile = encryptedFileFor(id)
-        val temporaryPlaintext = File(appContext.cacheDir, "private-export-$id.tmp")
-        try {
-            FileInputStream(encryptedFile).use { input ->
-                FileOutputStream(temporaryPlaintext).use { output ->
-                    decryptStream(input, output, getKey())
-                    output.fd.sync()
-                }
+        val output = appContext.contentResolver.openOutputStream(destinationUri, "w")
+            ?: error("Unable to create the export destination.")
+        FileInputStream(encryptedFile).use { input ->
+            output.use { destination ->
+                decryptStream(input, destination, getKey())
             }
-            appContext.contentResolver.openOutputStream(destinationUri, "w")?.use { output ->
-                FileInputStream(temporaryPlaintext).use { it.copyTo(output) }
-            } ?: error("Unable to create the export destination.")
-        } finally {
-            temporaryPlaintext.delete()
         }
     }
 
