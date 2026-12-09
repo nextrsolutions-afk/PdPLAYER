@@ -57,6 +57,9 @@ jobs:
       - name: Run Android lint
         run: ./gradlew :app:lintDebug --no-daemon --stacktrace
 
+      - name: Build optimized release variant
+        run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
+
       - name: Upload debug APK
         if: always() && steps.build-apk.outcome == 'success'
         uses: actions/upload-artifact@v7.0.2
