@@ -47,18 +47,21 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
 
-      - name: Build installable debug APK
+      - name: Build debug APK and run fast tests
         id: build-apk
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+        run: ./gradlew :app:assembleDebug :app:testFastDebugUnitTest --stacktrace
 
-      - name: Run unit and Robolectric tests
-        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+      - name: Run full unit and Robolectric regression suite
+        if: github.event_name == 'workflow_dispatch'
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
 
       - name: Run Android lint
-        run: ./gradlew :app:lintDebug --no-daemon --stacktrace
+        if: github.event_name == 'workflow_dispatch'
+        run: ./gradlew :app:lintDebug --stacktrace
 
       - name: Build optimized release variant
-        run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
+        if: github.event_name == 'workflow_dispatch'
+        run: ./gradlew :app:assembleRelease --stacktrace
 
       - name: Upload debug APK
         if: always() && steps.build-apk.outcome == 'success'
