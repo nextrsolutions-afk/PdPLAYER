@@ -38,11 +38,8 @@ jobs:
           packages: platform-tools
           accept-android-sdk-licenses: true
 
-      - name: Inspect available Android 37 SDK packages
-        run: sdkmanager --list | grep -E "platforms;android-37([.]|[[:space:]]|$)" || true
-
       - name: Install Android SDK platform 37
-        run: sdkmanager "platforms;android-37"
+        run: sdkmanager "platforms;android-37.2"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
