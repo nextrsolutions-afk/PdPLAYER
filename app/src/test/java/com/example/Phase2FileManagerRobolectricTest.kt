@@ -451,8 +451,11 @@ class Phase2FileManagerRobolectricTest {
         assertEquals(1, imported.importedCount)
         val entry = repo.state.value.files.single()
         val storage = MediaStorage(context)
-        val storedFile = storage.fileFor(entry.storedName)
-        assertTrue(storedFile.exists())
+        // Imported library files are stored in the library directory; resolveLocalFile
+        // intentionally checks both supported private-storage locations.
+        val storedFile = storage.resolveLocalFile(entry)
+        assertNotNull(storedFile)
+        assertTrue(storedFile!!.exists())
 
         val recyclePath = File(context.filesDir, "recycle_bin")
         recyclePath.deleteRecursively()
@@ -463,7 +466,7 @@ class Phase2FileManagerRobolectricTest {
         assertTrue(result.removedIds.isEmpty())
         assertEquals(listOf(entry.name), result.recycleFailures)
         assertTrue(repo.state.value.files.any { it.id == entry.id })
-        assertTrue(storedFile.exists())
+        assertTrue(storedFile!!.exists())
         assertTrue(repo.state.value.recycleBin.isEmpty())
     }
 
