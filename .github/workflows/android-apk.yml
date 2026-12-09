@@ -58,12 +58,12 @@ jobs:
 
       - name: Build debug APK and run fast unit tests
         id: fast-checks
-        if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.full_regression != true)
+        if: github.event_name != 'schedule' && !(github.event_name == 'push' && contains(github.event.head_commit.message, '[full-regression]')) && (github.event_name != 'workflow_dispatch' || inputs.full_regression != true)
         run: ./gradlew :app:assembleDebug :app:testFastDebugUnitTest
 
       - name: Build debug APK for full regression
         id: full-build
-        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_regression == true)
+        if: github.event_name == 'schedule' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[full-regression]')) || (github.event_name == 'workflow_dispatch' && inputs.full_regression == true)
         run: ./gradlew :app:assembleDebug
 
       - name: Run complete unit and Robolectric regression suite
