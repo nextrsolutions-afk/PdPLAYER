@@ -193,7 +193,8 @@ fun FileManagerScreen(
     onRefreshDeviceScan: (() -> Unit)? = null,
     onCancelDeviceScan: (() -> Unit)? = null,
     requestedDiscoveredFilter: DiscoveredFilterCategory? = null,
-    onClearRequestedDiscoveredFilter: () -> Unit = {}
+    onClearRequestedDiscoveredFilter: () -> Unit = {},
+    onOpenPrivateFolder: (() -> Unit)? = null
 ) {
     var view by remember { mutableStateOf(FileView.ALL) }
     var sortField by remember(state.preferences.defaultSort) {
@@ -854,7 +855,8 @@ fun FileManagerScreen(
                                 activePlaylistId = null
                                 showOverview = false
                             },
-                            onCancelDeviceScan = onCancelDeviceScan
+                            onCancelDeviceScan = onCancelDeviceScan,
+                            onOpenPrivateFolder = onOpenPrivateFolder
                         )
                     }
                 }
