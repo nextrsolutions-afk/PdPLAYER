@@ -208,7 +208,7 @@ private class PrivateVaultRepository(context: Context) {
             writeIndex(newIndex)
             manifestCommitted = true
 
-            val removed = deleteOriginal(uri)
+            val removed = deleteOriginal(uri) || !sourceStillExists(uri)
             if (!removed) {
                 val rollbackSucceeded = runCatching { writeIndex(oldIndex) }.isSuccess
                 if (rollbackSucceeded) {
@@ -285,6 +285,24 @@ private class PrivateVaultRepository(context: Context) {
             }
         } catch (_: Exception) {
             false
+        }
+    }
+
+    private fun sourceStillExists(uri: Uri): Boolean {
+        return try {
+            when (uri.scheme) {
+                "file" -> uri.path?.let { File(it).exists() } ?: true
+                "content" -> appContext.contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null
+                )?.use { cursor -> cursor.moveToFirst() } ?: true
+                else -> true
+            }
+        } catch (_: Exception) {
+            true
         }
     }
 
@@ -559,7 +577,7 @@ fun PrivateFolderScreen(onBack: () -> Unit) {
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Files and their names are encrypted in app-private storage. Access is protected by your device authentication. Private Folder is supported on Android 11 and later.",
+                text = "Files and their names are encrypted in app-private storage. Access is protected by your device authentication. Private Folder is supported on Android 11 and later. Uninstalling PD PLAYER, clearing its app data, or resetting device security can make vault files unrecoverable; export important files before doing so.",
                 style = MaterialTheme.typography.bodyMedium
             )
             Spacer(Modifier.height(20.dp))
