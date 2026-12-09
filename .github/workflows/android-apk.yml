@@ -33,12 +33,12 @@ jobs:
           java-version: "17"
 
       - name: Set up Android SDK tools
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4.0.4
         with:
           packages: platform-tools
           accept-android-sdk-licenses: true
 
-      - name: Install Android SDK platform 37
+      - name: Install Android SDK platform 37.2
         run: sdkmanager "platforms;android-37.2"
 
       - name: Set up Gradle
@@ -59,7 +59,7 @@ jobs:
 
       - name: Upload debug APK
         if: always() && steps.build-apk.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: PD-PLAYER-debug-APK
           path: app/build/outputs/apk/debug/*.apk
@@ -68,7 +68,7 @@ jobs:
 
       - name: Upload build and test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: PD-PLAYER-build-reports
           path: |
