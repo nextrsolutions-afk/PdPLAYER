@@ -1,4 +1,5 @@
 name: PD PLAYER Android APK
+# Full validation is triggered by a [full-regression] commit, schedule, or manual dispatch.
 
 on:
   push:
