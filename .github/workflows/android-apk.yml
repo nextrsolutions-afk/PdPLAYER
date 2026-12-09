@@ -39,6 +39,7 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: Build installable debug APK
+        id: build-apk
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
 
       - name: Run unit and Robolectric tests
@@ -48,7 +49,7 @@ jobs:
         run: ./gradlew :app:lintDebug --no-daemon --stacktrace
 
       - name: Upload debug APK
-        if: always()
+        if: always() && steps.build-apk.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: PD-PLAYER-debug-APK
