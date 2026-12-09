@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.CancellationSignal
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import androidx.documentfile.provider.DocumentFile
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -178,6 +179,8 @@ private class PrivateVaultRepository(context: Context) {
         val temporaryFile = File(vaultDirectory, "$id.tmp")
         val source = resolver.openInputStream(uri) ?: error("Unable to read the selected file.")
         var copiedBytes = 0L
+        var manifestCommitted = false
+        var safeToDeleteEncrypted = true
         try {
             val key = getKey()
             val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -201,11 +204,17 @@ private class PrivateVaultRepository(context: Context) {
             val record = PrivateVaultRecord(id, safeName, copiedBytes)
             val newIndex = oldIndex.copy(files = oldIndex.files + record)
             writeIndex(newIndex)
+            manifestCommitted = true
 
             val removed = deleteOriginal(uri)
             if (!removed) {
                 val rollbackSucceeded = runCatching { writeIndex(oldIndex) }.isSuccess
-                if (rollbackSucceeded) encryptedFile.delete()
+                if (rollbackSucceeded) {
+                    manifestCommitted = false
+                    safeToDeleteEncrypted = true
+                } else {
+                    safeToDeleteEncrypted = false
+                }
                 throw IllegalStateException(
                     if (rollbackSucceeded) {
                         "The source provider did not allow deletion. The original file was kept and no private copy was retained."
@@ -217,9 +226,7 @@ private class PrivateVaultRepository(context: Context) {
             return record
         } catch (error: Exception) {
             temporaryFile.delete()
-            if (!indexFile.exists() || runCatching { readIndex().files.any { it.id == id } }.getOrDefault(false).not()) {
-                encryptedFile.delete()
-            }
+            if (!manifestCommitted || safeToDeleteEncrypted) encryptedFile.delete()
             throw error
         }
     }
@@ -261,12 +268,17 @@ private class PrivateVaultRepository(context: Context) {
                 uri.scheme == "file" -> {
                     val path = uri.path ?: return false
                     val file = File(path)
-                    file.isFile && !file.isDirectory && file.delete()
+                    val canonical = file.canonicalPath
+                    val appData = appContext.dataDir.canonicalPath
+                    !canonical.startsWith("$appData/") && file.isFile && !file.isDirectory && file.delete()
                 }
                 DocumentsContract.isDocumentUri(appContext, uri) -> {
                     DocumentsContract.deleteDocument(appContext.contentResolver, uri)
                 }
-                else -> appContext.contentResolver.delete(uri, null, null) > 0
+                else -> {
+                    val deleted = runCatching { appContext.contentResolver.delete(uri, null, null) > 0 }.getOrDefault(false)
+                    deleted || (DocumentFile.fromSingleUri(appContext, uri)?.delete() == true)
+                }
             }
         } catch (_: Exception) {
             false
@@ -327,7 +339,10 @@ private class PrivateVaultRepository(context: Context) {
 
     private fun verifyEncryptedFile(file: File, key: SecretKey) {
         FileInputStream(file).use { input ->
-            decryptStream(input, OutputStream.nullOutputStream(), key)
+            decryptStream(input, object : OutputStream() {
+                override fun write(value: Int) = Unit
+                override fun write(buffer: ByteArray, offset: Int, length: Int) = Unit
+            }, key)
         }
     }
 
