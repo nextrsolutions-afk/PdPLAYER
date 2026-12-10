@@ -16,6 +16,56 @@ enum class FileCategory(val label: String) {
     OTHER("Other")
 }
 
+object MediaSourceClassifier {
+    private val voiceFolderNames = setOf(
+        "voice notes", "whatsapp voice notes", "voice messages",
+        "voice recordings", "voice recorder", "call recordings"
+    )
+
+    fun isVoiceRecording(fileName: String, filePath: String?): Boolean {
+        val name = fileName.lowercase(Locale.ROOT)
+        val path = filePath.orEmpty().replace('\\', '/').lowercase(Locale.ROOT)
+        val segments = path.split('/').filter { it.isNotBlank() }
+        val extension = FileTypeRegistry.extensionOf(fileName)
+        if (segments.any { it in voiceFolderNames }) return true
+        if (name.startsWith("ptt-") || name.contains("voice_message") ||
+            name.contains("voice-note") || name.contains("voice_note") ||
+            name.contains("audio_message") || name.startsWith("recording_")
+        ) return true
+        val inWhatsAppAudio = path.contains("whatsapp") &&
+            segments.any { it == "whatsapp audio" || it == "whatsapp voice notes" }
+        if (inWhatsAppAudio && (extension == "opus" || name.startsWith("aud-") || name.startsWith("ptt-"))) return true
+        val inMessengerAudio = (path.contains("com.facebook.orca") || path.contains("facebook") || path.contains("messenger")) &&
+            segments.any { it == "audio" || it == "voice" || it == "recordings" }
+        return inMessengerAudio && (extension in setOf("opus", "m4a", "aac", "amr") ||
+            name.contains("voice") || name.contains("audio"))
+    }
+
+    fun sourceFolderLabel(filePath: String?): String? {
+        val path = filePath?.replace('\\', '/')?.trimEnd('/') ?: return null
+        if (path.isBlank()) return null
+        val segments = path.split('/').filter { it.isNotBlank() }
+        if (segments.size < 2) return null
+        val folders = segments.dropLast(1)
+        val normalized = folders.map { it.lowercase(Locale.ROOT) }
+        return when {
+            normalized.any { it.contains("vidmate") } -> "VidMate Songs"
+            normalized.any { it.contains("snaptube") } -> "Snaptube Downloads"
+            normalized.any { it.contains("tubemate") } -> "TubeMate Downloads"
+            normalized.any { it == "whatsapp voice notes" || it == "whatsapp audio" } -> "WhatsApp Audio"
+            normalized.any { it == "telegram audio" } -> "Telegram Audio"
+            normalized.any { it == "messenger" || it == "facebook" } -> "Facebook / Messenger"
+            else -> when (folders.last().lowercase(Locale.ROOT)) {
+                "download", "downloads" -> "Downloads"
+                "music" -> "Music"
+                "audio" -> "Audio"
+                "bluetooth" -> "Bluetooth"
+                else -> folders.last()
+            }
+        }
+    }
+}
+
 enum class ViewerCapability(val label: String) {
     IN_APP_MEDIA("Built-in player"),
     IN_APP_IMAGE("Built-in image viewer"),
