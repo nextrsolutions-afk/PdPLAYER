@@ -206,6 +206,38 @@ class DeviceStorageDiscoveryRobolectricTest {
     }
 
     @Test
+    fun scannerPreservesCachedFilesWhenStorageRootIsTemporarilyUnavailableAndRemovesDeletedFilesAfterRecovery() = runBlocking {
+        val original = File(tempSharedRoot, "source_voice.opus").apply {
+            writeBytes(ByteArray(512) { it.toByte() })
+        }
+        val roots = mutableListOf(tempSharedRoot)
+        val scanner = DeviceStorageScanner(
+            context = app,
+            storage = MediaStorage(app),
+            rootsProvider = { roots.toList() }
+        )
+        scanner.clearIndexCache()
+
+        val initial = scanner.scanAllAccessible()
+        assertEquals(1, initial.entries.size)
+        assertEquals(0, initial.removedCount)
+
+        // An unavailable storage root must not make valid cached media disappear.
+        roots.clear()
+        val unavailable = scanner.scanAllAccessible()
+        assertEquals(1, unavailable.entries.size)
+        assertEquals(0, unavailable.removedCount)
+        assertEquals(original.canonicalPath, unavailable.entries.single().deviceFilePath)
+
+        // Once storage is accessible again, a file deleted by its source app is removed.
+        roots.add(tempSharedRoot)
+        assertTrue(original.delete())
+        val recovered = scanner.scanAllAccessible()
+        assertTrue(recovered.entries.none { it.deviceFilePath == original.canonicalPath })
+        assertEquals(1, recovered.removedCount)
+    }
+
+    @Test
     fun scannerScalesAcrossLargeDirectoryTreeAndHonorsCancellation() = runBlocking {
         for (folderIdx in 0 until 25) {
             val dir = File(tempSharedRoot, "Batch_$folderIdx").apply { mkdirs() }
