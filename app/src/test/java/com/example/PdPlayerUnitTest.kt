@@ -27,20 +27,23 @@ class PdPlayerUnitTest {
     }
 
     @Test
-    fun voiceRecordingsAreSeparatedAndDownloadSourcesAreLabeled() {
-        assertTrue(MediaSourceClassifier.isVoiceRecording(
-            "PTT-20261210-WA0001.opus", "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Voice Notes/PTT-20261210-WA0001.opus"
-        ))
-        assertTrue(MediaSourceClassifier.isVoiceRecording(
-            "voice_message.m4a", "/storage/emulated/0/Messenger/Audio/voice_message.m4a"
-        ))
+    fun onlyDeviceRecorderFilesAppearInVoiceRecordingsSection() {
         assertTrue(MediaSourceClassifier.isVoiceRecording(
             "recording_001.m4a", "/storage/emulated/0/Recordings/Voice Recorder/recording_001.m4a"
         ))
         assertTrue(MediaSourceClassifier.isVoiceRecording(
+            "20261210_083000.m4a", "/storage/emulated/0/Recordings/20261210_083000.m4a"
+        ))
+        assertTrue(!MediaSourceClassifier.isVoiceRecording(
+            "PTT-20261210-WA0001.opus", "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Voice Notes/PTT-20261210-WA0001.opus"
+        ))
+        assertTrue(!MediaSourceClassifier.isVoiceRecording(
+            "voice_message.m4a", "/storage/emulated/0/Messenger/Audio/voice_message.m4a"
+        ))
+        assertTrue(!MediaSourceClassifier.isVoiceRecording(
             "message.m4a", "/storage/emulated/0/Android/data/com.facebook.orca/files/message.m4a"
         ))
-        assertTrue(MediaSourceClassifier.isVoiceRecording(
+        assertTrue(!MediaSourceClassifier.isVoiceRecording(
             "voice_001.ogg", "/storage/emulated/0/Telegram/Telegram Audio/voice_001.ogg"
         ))
         assertTrue(!MediaSourceClassifier.isVoiceRecording(
