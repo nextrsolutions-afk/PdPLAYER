@@ -2,6 +2,7 @@ package com.example
 
 import android.app.Application
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertDoesNotExist
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasTestTag
@@ -129,6 +130,63 @@ class PdPlayerUiRobolectricTest {
         // Play all button launches queue
         composeRule.onNodeWithTag("category_play_all_button").performClick()
         assertEquals(1, playedQueueSize)
+    }
+
+    @Test
+    fun musicScreenClearlySeparatesSongsFromDeviceRecordingsAndHidesChatVoiceNotes() {
+        val state = LibraryState(
+            ready = true,
+            items = listOf(
+                MediaItem(
+                    id = "song",
+                    name = "Song.mp3",
+                    storedName = "song.mp3",
+                    kind = MediaKind.AUDIO,
+                    sizeBytes = 1024L,
+                    deviceFilePath = "/storage/emulated/0/Music/Song.mp3"
+                ),
+                MediaItem(
+                    id = "rec",
+                    name = "recording_001.m4a",
+                    storedName = "recording_001.m4a",
+                    kind = MediaKind.AUDIO,
+                    sizeBytes = 2048L,
+                    deviceFilePath = "/storage/emulated/0/Recordings/Voice Recorder/recording_001.m4a"
+                ),
+                MediaItem(
+                    id = "wa",
+                    name = "PTT-20261210-WA0001.opus",
+                    storedName = "voice.opus",
+                    kind = MediaKind.AUDIO,
+                    sizeBytes = 512L,
+                    deviceFilePath = "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Voice Notes/PTT-20261210-WA0001.opus"
+                )
+            ),
+            themeMode = ThemeMode.DARK
+        )
+
+        composeRule.setContent {
+            PdPlayerTheme(themeMode = ThemeMode.DARK) {
+                MediaCategoryScreen(
+                    state = state,
+                    kind = MediaKind.AUDIO,
+                    onImportClick = {},
+                    onOpenMedia = { _, _ -> },
+                    onToggleFavorite = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Songs · 1").assertIsDisplayed()
+        composeRule.onNodeWithText("Device recordings · 1").assertIsDisplayed()
+        composeRule.onNodeWithText("Song.mp3").assertIsDisplayed()
+        composeRule.onNodeWithText("PTT-20261210-WA0001.opus").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("music_voice_recordings_section").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("recording_001.m4a").assertIsDisplayed()
+        composeRule.onNodeWithText("PTT-20261210-WA0001.opus").assertDoesNotExist()
     }
 
     @Test
