@@ -4,6 +4,7 @@ import androidx.media3.common.PlaybackException
 import com.example.data.PlaybackGestures
 import com.example.data.SubtitleParser
 import com.example.model.MediaKind
+import com.example.model.MediaSourceClassifier
 import com.example.model.formatBytes
 import com.example.model.formatDuration
 import com.example.model.mediaKindForName
@@ -23,6 +24,28 @@ class PdPlayerUnitTest {
         assertEquals(MediaKind.AUDIO, mediaKindForName("voice.opus"))
         assertNull(mediaKindForName("document.pdf"))
         assertNull(mediaKindForName("noextension"))
+    }
+
+    @Test
+    fun voiceRecordingsAreSeparatedAndDownloadSourcesAreLabeled() {
+        assertTrue(MediaSourceClassifier.isVoiceRecording(
+            "PTT-20261210-WA0001.opus", "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Voice Notes/PTT-20261210-WA0001.opus"
+        ))
+        assertTrue(MediaSourceClassifier.isVoiceRecording(
+            "voice_message.m4a", "/storage/emulated/0/Messenger/Audio/voice_message.m4a"
+        ))
+        assertTrue(MediaSourceClassifier.isVoiceRecording(
+            "recording_001.m4a", "/storage/emulated/0/Recordings/Voice Recorder/recording_001.m4a"
+        ))
+        assertTrue(!MediaSourceClassifier.isVoiceRecording(
+            "song.mp3", "/storage/emulated/0/VidMate/Songs/song.mp3"
+        ))
+        assertEquals("VidMate Songs", MediaSourceClassifier.sourceFolderLabel(
+            "/storage/emulated/0/VidMate/Songs/song.mp3"
+        ))
+        assertEquals("Downloads", MediaSourceClassifier.sourceFolderLabel(
+            "/storage/emulated/0/Download/song.mp3"
+        ))
     }
 
     @Test
