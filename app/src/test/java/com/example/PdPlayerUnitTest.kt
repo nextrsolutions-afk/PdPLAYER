@@ -54,6 +54,14 @@ class PdPlayerUnitTest {
             "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Voice Notes/PTT-20261210-WA0001.opus"
         ))
         assertTrue(MediaSourceClassifier.isMessagingAppVoiceNote(
+            "PTT-20261210-WA0001.opus",
+            null
+        ))
+        assertEquals(
+            "WhatsApp voice note",
+            MediaSourceClassifier.classificationLabel("PTT-20261210-WA0001.opus", null)
+        )
+        assertTrue(MediaSourceClassifier.isMessagingAppVoiceNote(
             "voice_001.ogg",
             "/storage/emulated/0/Telegram/Telegram Audio/voice_001.ogg"
         ))
