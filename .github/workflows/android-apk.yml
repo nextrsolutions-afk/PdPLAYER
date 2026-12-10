@@ -75,7 +75,22 @@ jobs:
         if: github.event_name == 'schedule' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[full-regression]')) || (github.event_name == 'workflow_dispatch' && inputs.full_regression == true)
         run: ./gradlew :app:lintDebug
 
+      - name: Prepare release signing key
+        if: ${{ secrets.PDPLAYER_RELEASE_KEYSTORE_BASE64 != '' && secrets.PDPLAYER_RELEASE_STORE_PASSWORD != '' && secrets.PDPLAYER_RELEASE_KEY_ALIAS != '' && secrets.PDPLAYER_RELEASE_KEY_PASSWORD != '' }}
+        env:
+          PDPLAYER_RELEASE_KEYSTORE_BASE64: ${{ secrets.PDPLAYER_RELEASE_KEYSTORE_BASE64 }}
+          PDPLAYER_RELEASE_STORE_PASSWORD: ${{ secrets.PDPLAYER_RELEASE_STORE_PASSWORD }}
+          PDPLAYER_RELEASE_KEY_ALIAS: ${{ secrets.PDPLAYER_RELEASE_KEY_ALIAS }}
+          PDPLAYER_RELEASE_KEY_PASSWORD: ${{ secrets.PDPLAYER_RELEASE_KEY_PASSWORD }}
+        run: |
+          echo "$PDPLAYER_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/pdplayer-release.keystore"
+          echo "PDPLAYER_RELEASE_STORE_FILE=$RUNNER_TEMP/pdplayer-release.keystore" >> "$GITHUB_ENV"
+          echo "PDPLAYER_RELEASE_STORE_PASSWORD=$PDPLAYER_RELEASE_STORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "PDPLAYER_RELEASE_KEY_ALIAS=$PDPLAYER_RELEASE_KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "PDPLAYER_RELEASE_KEY_PASSWORD=$PDPLAYER_RELEASE_KEY_PASSWORD" >> "$GITHUB_ENV"
+
       - name: Build optimized release variant
+        id: release-build
         if: github.event_name == 'schedule' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[full-regression]')) || (github.event_name == 'workflow_dispatch' && inputs.full_regression == true)
         run: ./gradlew :app:assembleRelease
 
@@ -85,6 +100,15 @@ jobs:
         with:
           name: PD-PLAYER-debug-APK
           path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload release APK
+        if: always() && steps.release-build.outcome == 'success'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: PD-PLAYER-release-APK
+          path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 30
 
