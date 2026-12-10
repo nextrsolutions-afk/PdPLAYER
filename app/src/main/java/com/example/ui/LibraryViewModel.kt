@@ -92,6 +92,8 @@ data class PlayerUiState(
     val videoAspectRatio: Float = 16f / 9f,
     val audioSessionId: Int = 0,
     val sleepTimerEndAtMs: Long? = null,
+    val abLoopStartMs: Long? = null,
+    val abLoopEndMs: Long? = null,
     val errorMessage: String? = null
 ) {
     val currentItem: MediaItem?
@@ -215,6 +217,8 @@ class LibraryViewModel internal constructor(
                     externalSubtitleName = null,
                     subtitleOffsetMs = 0L,
                     activeSubtitleText = null,
+                    abLoopStartMs = null,
+                    abLoopEndMs = null,
                     errorMessage = null
                 )
                 viewModelScope.launch { repository.recordOpened(active.id, active.durationMs) }
@@ -984,6 +988,28 @@ class LibraryViewModel internal constructor(
         _toastMessage.value = "Sleep timer cancelled."
     }
 
+    fun toggleAbLoopPoint() {
+        val controller = _controllerFlow.value ?: return
+        val position = controller.currentPosition.coerceAtLeast(0L)
+        val current = _playerState.value
+        when {
+            current.abLoopStartMs == null || current.abLoopEndMs != null -> {
+                _playerState.value = current.copy(abLoopStartMs = position, abLoopEndMs = null)
+                _toastMessage.value = "A point set at " + com.example.model.formatDuration(position) + ". Set B point later."
+            }
+            position > current.abLoopStartMs -> {
+                _playerState.value = current.copy(abLoopEndMs = position)
+                _toastMessage.value = "A-B loop enabled."
+            }
+            else -> _toastMessage.value = "Set B after the A point."
+        }
+    }
+
+    fun clearAbLoop() {
+        _playerState.value = _playerState.value.copy(abLoopStartMs = null, abLoopEndMs = null)
+        _toastMessage.value = "A-B loop cleared."
+    }
+
     fun setAspectRatioMode(mode: AspectRatioMode) {
         _playerState.value = _playerState.value.copy(aspectRatioMode = mode)
     }
@@ -1187,7 +1213,13 @@ class LibraryViewModel internal constructor(
                 val controller = _controllerFlow.value
                 val playerUi = _playerState.value
                 if (controller != null && (playerUi.isOpen || controller.isPlaying)) {
-                    val pos = controller.currentPosition.coerceAtLeast(0L)
+                    var pos = controller.currentPosition.coerceAtLeast(0L)
+                    val loopStart = playerUi.abLoopStartMs
+                    val loopEnd = playerUi.abLoopEndMs
+                    if (controller.isPlaying && loopStart != null && loopEnd != null && pos >= loopEnd) {
+                        controller.seekTo(loopStart)
+                        pos = loopStart
+                    }
                     val dur = controller.duration.takeIf { it != C.TIME_UNSET && it > 0L }
                         ?: playerUi.durationMs
                     if (playerUi.isOpen) {
