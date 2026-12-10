@@ -29,7 +29,7 @@ object MediaSourceClassifier {
      */
     fun isVoiceRecording(fileName: String, filePath: String?): Boolean {
         val name = fileName.lowercase(Locale.ROOT)
-        val path = filePath.orEmpty().replace('\\\\', '/').lowercase(Locale.ROOT)
+        val path = filePath.orEmpty().replace('\\', '/').lowercase(Locale.ROOT)
         val segments = path.split('/').filter { it.isNotBlank() }
 
         // Explicitly exclude known messaging-app media locations before checking
@@ -56,7 +56,7 @@ object MediaSourceClassifier {
     }
 
     fun sourceFolderLabel(filePath: String?): String? {
-        val path = filePath?.replace('\\\\', '/')?.trimEnd('/') ?: return null
+        val path = filePath?.replace('\\', '/')?.trimEnd('/') ?: return null
         if (path.isBlank()) return null
         val segments = path.split('/').filter { it.isNotBlank() }
         if (segments.size < 2) return null
