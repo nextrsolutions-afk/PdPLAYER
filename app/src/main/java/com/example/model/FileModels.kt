@@ -17,37 +17,46 @@ enum class FileCategory(val label: String) {
 }
 
 object MediaSourceClassifier {
-    private val voiceFolderNames = setOf(
-        "voice notes", "whatsapp voice notes", "voice messages",
-        "voice recordings", "voice recorder", "call recordings"
+    private val recorderFolderNames = setOf(
+        "recordings", "voice recordings", "voice recorder",
+        "sound recorder", "call recordings", "recorded audio"
     )
 
+    /**
+     * Only classify files created by a device recording app.
+     * Messaging-app voice notes are received/sent media, not device recordings,
+     * and must remain in the normal audio library rather than this section.
+     */
     fun isVoiceRecording(fileName: String, filePath: String?): Boolean {
         val name = fileName.lowercase(Locale.ROOT)
-        val path = filePath.orEmpty().replace('\\', '/').lowercase(Locale.ROOT)
+        val path = filePath.orEmpty().replace('\\\\', '/').lowercase(Locale.ROOT)
         val segments = path.split('/').filter { it.isNotBlank() }
-        val extension = FileTypeRegistry.extensionOf(fileName)
-        if (segments.any { it in voiceFolderNames }) return true
-        if (name.startsWith("ptt-") || name.startsWith("voice_") ||
-            name.contains("voice_message") || name.contains("voice-note") ||
-            name.contains("voice_note") || name.contains("audio_message") ||
-            name.startsWith("recording_")
-        ) return true
-        val inWhatsAppAudio = path.contains("whatsapp") &&
-            segments.any { it == "whatsapp audio" || it == "whatsapp voice notes" }
-        if (inWhatsAppAudio && (extension == "opus" || name.startsWith("aud-") || name.startsWith("ptt-"))) return true
-        val audioExtensions = setOf("opus", "m4a", "aac", "amr", "ogg", "3gp", "wav")
-        val isFacebookAppStorage = path.contains("com.facebook.orca") || path.contains("com.facebook.katana")
-        val inMessengerAudio = (path.contains("facebook") || path.contains("messenger")) &&
-            segments.any { it == "audio" || it == "voice" || it == "recordings" }
-        if (isFacebookAppStorage && extension in audioExtensions) return true
-        if (inMessengerAudio && (extension in audioExtensions || name.contains("voice") || name.contains("audio"))) return true
-        val inTelegramAudio = path.contains("telegram") && segments.any { it == "telegram audio" || it == "voice" }
-        return inTelegramAudio && extension in setOf("opus", "ogg")
+
+        // Explicitly exclude known messaging-app media locations before checking
+        // generic names such as "recording_..." or "voice_...".
+        val isMessagingAppMedia = segments.any { segment ->
+            segment == "whatsapp" ||
+                segment == "whatsapp voice notes" ||
+                segment == "whatsapp audio" ||
+                segment == "telegram" ||
+                segment == "telegram audio" ||
+                segment == "messenger" ||
+                segment == "facebook" ||
+                segment == "com.whatsapp" ||
+                segment == "com.facebook.orca" ||
+                segment == "com.facebook.katana" ||
+                segment == "org.telegram.messenger"
+        }
+        if (isMessagingAppMedia) return false
+
+        if (segments.any { it in recorderFolderNames }) return true
+        return name.startsWith("recording_") ||
+            name.startsWith("recording-") ||
+            name.startsWith("rec_")
     }
 
     fun sourceFolderLabel(filePath: String?): String? {
-        val path = filePath?.replace('\\', '/')?.trimEnd('/') ?: return null
+        val path = filePath?.replace('\\\\', '/')?.trimEnd('/') ?: return null
         if (path.isBlank()) return null
         val segments = path.split('/').filter { it.isNotBlank() }
         if (segments.size < 2) return null
