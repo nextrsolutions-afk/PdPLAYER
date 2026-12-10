@@ -251,10 +251,9 @@ fun FileEntryListTile(
                 } else if (entry.isDeviceFile) {
                     append(if (entry.isInDownloads) " · Downloads" else " · Device")
                 }
-                if (entry.category == FileCategory.AUDIO &&
-                    MediaSourceClassifier.isVoiceRecording(entry.name, entry.deviceFilePath)
-                ) {
-                    append(" · Voice recording")
+                MediaSourceClassifier.classificationLabel(entry.name, entry.deviceFilePath)?.let { label ->
+                    append(" · ")
+                    append(label)
                 }
                 MediaSourceClassifier.sourceFolderLabel(entry.deviceFilePath)?.let { source ->
                     append(" · Source: ")
@@ -454,9 +453,10 @@ fun FileEntryGridTile(
         )
         val gridMeta = buildString {
             append(formatBytes(entry.sizeBytes))
-            if (entry.category == FileCategory.AUDIO &&
-                MediaSourceClassifier.isVoiceRecording(entry.name, entry.deviceFilePath)
-            ) append(" · Voice recording")
+            MediaSourceClassifier.classificationLabel(entry.name, entry.deviceFilePath)?.let { label ->
+                append(" · ")
+                append(label)
+            }
             MediaSourceClassifier.sourceFolderLabel(entry.deviceFilePath)?.let {
                 append(" · Source: ")
                 append(it)
