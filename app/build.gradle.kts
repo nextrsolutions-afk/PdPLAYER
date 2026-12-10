@@ -4,7 +4,28 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+val releaseStoreFilePath = providers.environmentVariable("PDPLAYER_RELEASE_STORE_FILE").orNull
+val releaseStorePassword = providers.environmentVariable("PDPLAYER_RELEASE_STORE_PASSWORD").orNull
+val releaseKeyAlias = providers.environmentVariable("PDPLAYER_RELEASE_KEY_ALIAS").orNull
+val releaseKeyPassword = providers.environmentVariable("PDPLAYER_RELEASE_KEY_PASSWORD").orNull
+val hasReleaseSigning = listOf(
+    releaseStoreFilePath,
+    releaseStorePassword,
+    releaseKeyAlias,
+    releaseKeyPassword
+).all { !it.isNullOrBlank() }
+
 android {
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(requireNotNull(releaseStoreFilePath))
+                storePassword = requireNotNull(releaseStorePassword)
+                keyAlias = requireNotNull(releaseKeyAlias)
+                keyPassword = requireNotNull(releaseKeyPassword)
+            }
+        }
+    }
     namespace = "com.example"
     compileSdk {
         version = release(37) {
@@ -30,8 +51,10 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Release signing is intentionally not configured here.
-            // A private production keystore must be supplied through secure CI secrets.
+            // Sign only when a private keystore is supplied through secure CI secrets.
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         debug {
             // Use Android Gradle Plugin's automatically generated local debug keystore.
