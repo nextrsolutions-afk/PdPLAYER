@@ -70,7 +70,16 @@ class DeviceStorageScanner(
         get() = File(context.filesDir, INDEX_FILE_NAME)
 
     fun accessibleRoots(): List<File> {
-        return rootsProvider()
+        val configuredRoots = try {
+            rootsProvider()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        return accessibleRoots(configuredRoots)
+    }
+
+    private fun accessibleRoots(configuredRoots: List<File>): List<File> {
+        return configuredRoots
             .mapNotNull { dir ->
                 try {
                     if (dir.exists() && dir.isDirectory && dir.canRead()) {
@@ -103,12 +112,15 @@ class DeviceStorageScanner(
         val prevMap = prevPayload?.records?.associateBy { it.canonicalPath }.orEmpty()
         val isIncremental = prevMap.isNotEmpty()
 
-        val configuredRootCount = try {
-            rootsProvider().size
+        // Take one stable snapshot so root availability and scan-completeness
+        // decisions refer to the exact same configured roots.
+        val configuredRoots = try {
+            rootsProvider()
         } catch (_: Exception) {
-            0
+            emptyList()
         }
-        val roots = accessibleRoots()
+        val configuredRootCount = configuredRoots.size
+        val roots = accessibleRoots(configuredRoots)
         val visitedDirs = HashSet<String>()
         val queue = ArrayDeque<Pair<File, Int>>()
         roots.forEach { queue.addLast(it to 0) }
