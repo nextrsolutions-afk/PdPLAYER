@@ -210,7 +210,8 @@ class DeviceStorageDiscoveryRobolectricTest {
         val original = File(tempSharedRoot, "source_voice.opus").apply {
             writeBytes(ByteArray(512) { it.toByte() })
         }
-        val roots = mutableListOf(tempSharedRoot)
+        // Duplicate configured roots must not make a complete scan look incomplete.
+        val roots = mutableListOf(tempSharedRoot, tempSharedRoot)
         val scanner = DeviceStorageScanner(
             context = app,
             storage = MediaStorage(app),
