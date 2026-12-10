@@ -451,7 +451,7 @@ fun MediaCategoryScreen(
                     itemsIndexed(visibleItems, key = { _, item -> item.id }) { idx, item ->
                         MediaTile(
                             item = item,
-                            onTap = { onOpenMedia(items, idx) },
+                            onTap = { onOpenMedia(displayItems, idx) },
                             onFavorite = { onToggleFavorite(item.id) },
                             onMenuAction = onMenuAction?.let { handler ->
                                 { action -> handler(item, action) }
@@ -459,14 +459,14 @@ fun MediaCategoryScreen(
                             thumbnailLoader = thumbnailLoader
                         )
                     }
-                    if (items.size > visibleItems.size) {
+                    if (displayItems.size > visibleItems.size) {
                         item {
                             Box(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 TextButton(onClick = { visibleLimit += 150 }) {
-                                    Text("Show more (${items.size - visibleItems.size} remaining)")
+                                    Text("Show more (${displayItems.size - visibleItems.size} remaining)")
                                 }
                             }
                         }
