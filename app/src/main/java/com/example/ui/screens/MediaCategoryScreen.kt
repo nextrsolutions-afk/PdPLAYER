@@ -121,14 +121,22 @@ fun MediaCategoryScreen(
             MediaSort.SIZE -> filtered.sortedByDescending { it.sizeBytes }
         }
     }
-    val voiceRecordingCount = remember(items) {
-        items.count { MediaSourceClassifier.isVoiceRecording(it.name, it.deviceFilePath) }
-    }
-    val displayItems = remember(items, kind, showVoiceRecordings) {
+    val musicLibraryItems = remember(items, kind) {
         if (kind != MediaKind.AUDIO) items
-        else items.filter { item ->
-            !MediaSourceClassifier.isMessagingAppVoiceNote(item.deviceFilePath) &&
-                MediaSourceClassifier.isVoiceRecording(item.name, item.deviceFilePath) == showVoiceRecordings
+        else items.filterNot { item ->
+            MediaSourceClassifier.isMessagingAppVoiceNote(item.name, item.deviceFilePath)
+        }
+    }
+    val voiceRecordingCount = remember(musicLibraryItems) {
+        musicLibraryItems.count { MediaSourceClassifier.isVoiceRecording(it.name, it.deviceFilePath) }
+    }
+    val songCount = remember(musicLibraryItems) {
+        musicLibraryItems.count { !MediaSourceClassifier.isVoiceRecording(it.name, it.deviceFilePath) }
+    }
+    val displayItems = remember(musicLibraryItems, kind, showVoiceRecordings) {
+        if (kind != MediaKind.AUDIO) musicLibraryItems
+        else musicLibraryItems.filter { item ->
+            MediaSourceClassifier.isVoiceRecording(item.name, item.deviceFilePath) == showVoiceRecordings
         }
     }
     val visibleItems = remember(displayItems, visibleLimit) {
@@ -279,18 +287,29 @@ fun MediaCategoryScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (kind == MediaKind.AUDIO) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = !showVoiceRecordings,
-                        onClick = { showVoiceRecordings = false },
-                        label = { Text("Songs") },
-                        modifier = Modifier.testTag("music_songs_section")
-                    )
-                    FilterChip(
-                        selected = showVoiceRecordings,
-                        onClick = { showVoiceRecordings = true },
-                        label = { Text("Voice recordings ($voiceRecordingCount)") },
-                        modifier = Modifier.testTag("music_voice_recordings_section")
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !showVoiceRecordings,
+                            onClick = { showVoiceRecordings = false },
+                            label = { Text("Songs · $songCount") },
+                            modifier = Modifier.testTag("music_songs_section")
+                        )
+                        FilterChip(
+                            selected = showVoiceRecordings,
+                            onClick = { showVoiceRecordings = true },
+                            label = { Text("Device recordings · $voiceRecordingCount") },
+                            modifier = Modifier.testTag("music_voice_recordings_section")
+                        )
+                    }
+                    Text(
+                        text = if (showVoiceRecordings) {
+                            "Only recordings saved by a recorder app are shown."
+                        } else {
+                            "Songs and audio files only. Messaging-app voice notes are excluded."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
