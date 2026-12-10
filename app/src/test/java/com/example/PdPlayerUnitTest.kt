@@ -76,6 +76,20 @@ class PdPlayerUnitTest {
             )
         )
         assertEquals(
+            "Facebook audio message",
+            MediaSourceClassifier.classificationLabel(
+                "audio_message.m4a",
+                "/storage/emulated/0/Android/data/com.facebook.katana/files/audio_message.m4a"
+            )
+        )
+        assertEquals(
+            "Telegram voice message",
+            MediaSourceClassifier.classificationLabel(
+                "voice_001.ogg",
+                "/storage/emulated/0/Telegram/Telegram Audio/voice_001.ogg"
+            )
+        )
+        assertEquals(
             "Device voice recording",
             MediaSourceClassifier.classificationLabel(
                 "recording_001.m4a",
