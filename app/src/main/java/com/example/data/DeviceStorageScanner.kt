@@ -103,6 +103,11 @@ class DeviceStorageScanner(
         val prevMap = prevPayload?.records?.associateBy { it.canonicalPath }.orEmpty()
         val isIncremental = prevMap.isNotEmpty()
 
+        val configuredRootCount = try {
+            rootsProvider().size
+        } catch (_: Exception) {
+            0
+        }
         val roots = accessibleRoots()
         val visitedDirs = HashSet<String>()
         val queue = ArrayDeque<Pair<File, Int>>()
@@ -167,14 +172,15 @@ class DeviceStorageScanner(
                 val children = try {
                     dir.listFiles()
                 } catch (_: SecurityException) {
-                    skippedRestricted++
                     null
                 } catch (_: Exception) {
-                    unreadableFiles++
                     null
                 }
 
-                if (children == null) continue
+                if (children == null) {
+                    unreadableFiles++
+                    continue
+                }
 
                 for (child in children) {
                     currentCoroutineContext().ensureActive()
@@ -182,6 +188,7 @@ class DeviceStorageScanner(
                         val childCanonical = try {
                             child.canonicalPath
                         } catch (_: Exception) {
+                            unreadableFiles++
                             continue
                         }
                         if (storage.isSystemRestrictedPath(childCanonical)) {
@@ -247,8 +254,23 @@ class DeviceStorageScanner(
             }
 
             val completedAt = System.currentTimeMillis()
-            val records = discoveredMap.values.toList()
-            val removedCount = (prevMap.keys - discoveredMap.keys).size
+            // Never interpret an incomplete scan as proof that cached files were deleted.
+            // A missing/unreadable storage root or directory can temporarily hide valid files.
+            val scanComplete = roots.isNotEmpty() &&
+                configuredRootCount <= roots.size &&
+                unreadableFiles == 0
+            val recordsByPath = LinkedHashMap(discoveredMap)
+            if (!scanComplete) {
+                prevMap.forEach { (path, record) ->
+                    recordsByPath.putIfAbsent(path, record)
+                }
+            }
+            val records = recordsByPath.values.toList()
+            val removedCount = if (scanComplete) {
+                (prevMap.keys - discoveredMap.keys).size
+            } else {
+                0
+            }
 
             saveIndexPayload(DiscoveredIndexPayload(lastScanAt = completedAt, records = records))
 
