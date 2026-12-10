@@ -93,6 +93,7 @@ dependencies {
     // Unused: custom LibraryTab / FileToolRoute navigation is used instead of NavHost.
     // implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.documentfile)
+    implementation(libs.androidx.exifinterface)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.media3.exoplayer)
