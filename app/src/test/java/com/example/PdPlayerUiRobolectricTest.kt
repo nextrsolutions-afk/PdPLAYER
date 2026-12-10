@@ -185,7 +185,7 @@ class PdPlayerUiRobolectricTest {
         composeRule.onNodeWithTag("music_voice_recordings_section").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("recording_001.m4a").assertIsDisplayed()
-        composeRule.onNodeWithText("PTT-20261210-WA0001.opus").assertDoesNotExist()
+        assertTrue(composeRule.onAllNodesWithText("PTT-20261210-WA0001.opus").fetchSemanticsNodes().isEmpty())
     }
 
     @Test
@@ -312,6 +312,10 @@ class PdPlayerUiRobolectricTest {
                     onStepQueue = {},
                     onJumpToQueueIndex = {},
                     onSetSpeed = {},
+                    onSetSleepTimer = {},
+                    onCancelSleepTimer = {},
+                    onToggleAbLoopPoint = {},
+                    onClearAbLoop = {},
                     onSetAspectRatio = { chosenRatio = it },
                     onToggleShuffle = {},
                     onCycleRepeat = {},
@@ -372,6 +376,10 @@ class PdPlayerUiRobolectricTest {
                     onStepQueue = {},
                     onJumpToQueueIndex = {},
                     onSetSpeed = {},
+                    onSetSleepTimer = {},
+                    onCancelSleepTimer = {},
+                    onToggleAbLoopPoint = {},
+                    onClearAbLoop = {},
                     onSetAspectRatio = {},
                     onToggleShuffle = {},
                     onCycleRepeat = {},
