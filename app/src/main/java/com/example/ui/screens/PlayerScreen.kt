@@ -166,6 +166,8 @@ fun PlayerScreen(
     onSetSpeed: (Float) -> Unit,
     onSetSleepTimer: (Int) -> Unit,
     onCancelSleepTimer: () -> Unit,
+    onToggleAbLoopPoint: () -> Unit,
+    onClearAbLoop: () -> Unit,
     onSetAspectRatio: (AspectRatioMode) -> Unit,
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
@@ -679,6 +681,26 @@ fun PlayerScreen(
             }
         }
 
+    if (state.abLoopStartMs != null) {
+        val loopLabel = if (state.abLoopEndMs == null) {
+            "A point: " + formatDuration(state.abLoopStartMs) + " · Set B after this point."
+        } else {
+            "A-B loop: " + formatDuration(state.abLoopStartMs) + " – " + formatDuration(state.abLoopEndMs)
+        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 76.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color.Black.copy(alpha = 0.82f))
+                .clickable(onClick = onClearAbLoop)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .testTag("player_ab_loop_status")
+        ) {
+            Text(loopLabel + " · Tap to clear", color = Color.White, style = MaterialTheme.typography.labelMedium)
+        }
+    }
+
         // Gesture feedback overlay pill
         if (gestureOverlay != null && !isInPipMode) {
             Box(
@@ -1140,6 +1162,20 @@ fun PlayerScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            TextButton(
+                                onClick = onToggleAbLoopPoint,
+                                modifier = Modifier.testTag("player_ab_loop_button")
+                            ) {
+                                Text(
+                                    text = when {
+                                        state.abLoopStartMs != null && state.abLoopEndMs != null -> "A-B"
+                                        state.abLoopStartMs != null -> "A…"
+                                        else -> "A-B"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = if (state.abLoopStartMs != null) PdColors.MintDark else Color.White.copy(alpha = 0.75f)
+                                )
+                            }
                             IconButton(
                                 onClick = onToggleShuffle,
                                 modifier = Modifier
