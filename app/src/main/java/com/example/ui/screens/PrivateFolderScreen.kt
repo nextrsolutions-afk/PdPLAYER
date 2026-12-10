@@ -79,6 +79,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import java.util.Locale
 
 @Serializable
 private data class PrivateVaultRecord(
@@ -718,8 +719,8 @@ fun PrivateFolderScreen(onBack: () -> Unit) {
 }
 
 private fun formatPrivateBytes(bytes: Long): String = when {
-    bytes >= 1_073_741_824L -> String.format("%.1f GB", bytes / 1_073_741_824.0)
-    bytes >= 1_048_576L -> String.format("%.1f MB", bytes / 1_048_576.0)
-    bytes >= 1_024L -> String.format("%.1f KB", bytes / 1_024.0)
+    bytes >= 1_073_741_824L -> String.format(Locale.ROOT, "%.1f GB", bytes / 1_073_741_824.0)
+    bytes >= 1_048_576L -> String.format(Locale.ROOT, "%.1f MB", bytes / 1_048_576.0)
+    bytes >= 1_024L -> String.format(Locale.ROOT, "%.1f KB", bytes / 1_024.0)
     else -> "$bytes B"
 }
