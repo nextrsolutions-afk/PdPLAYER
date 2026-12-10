@@ -28,17 +28,22 @@ object MediaSourceClassifier {
         val segments = path.split('/').filter { it.isNotBlank() }
         val extension = FileTypeRegistry.extensionOf(fileName)
         if (segments.any { it in voiceFolderNames }) return true
-        if (name.startsWith("ptt-") || name.contains("voice_message") ||
-            name.contains("voice-note") || name.contains("voice_note") ||
-            name.contains("audio_message") || name.startsWith("recording_")
+        if (name.startsWith("ptt-") || name.startsWith("voice_") ||
+            name.contains("voice_message") || name.contains("voice-note") ||
+            name.contains("voice_note") || name.contains("audio_message") ||
+            name.startsWith("recording_")
         ) return true
         val inWhatsAppAudio = path.contains("whatsapp") &&
             segments.any { it == "whatsapp audio" || it == "whatsapp voice notes" }
         if (inWhatsAppAudio && (extension == "opus" || name.startsWith("aud-") || name.startsWith("ptt-"))) return true
-        val inMessengerAudio = (path.contains("com.facebook.orca") || path.contains("facebook") || path.contains("messenger")) &&
+        val audioExtensions = setOf("opus", "m4a", "aac", "amr", "ogg", "3gp", "wav")
+        val isFacebookAppStorage = path.contains("com.facebook.orca") || path.contains("com.facebook.katana")
+        val inMessengerAudio = (path.contains("facebook") || path.contains("messenger")) &&
             segments.any { it == "audio" || it == "voice" || it == "recordings" }
-        return inMessengerAudio && (extension in setOf("opus", "m4a", "aac", "amr") ||
-            name.contains("voice") || name.contains("audio"))
+        if (isFacebookAppStorage && extension in audioExtensions) return true
+        if (inMessengerAudio && (extension in audioExtensions || name.contains("voice") || name.contains("audio"))) return true
+        val inTelegramAudio = path.contains("telegram") && segments.any { it == "telegram audio" || it == "voice" }
+        return inTelegramAudio && extension in setOf("opus", "ogg")
     }
 
     fun sourceFolderLabel(filePath: String?): String? {
