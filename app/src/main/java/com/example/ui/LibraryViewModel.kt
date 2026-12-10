@@ -282,7 +282,9 @@ class LibraryViewModel internal constructor(
                     observerDebounceJob = viewModelScope.launch {
                         delay(1_100L)
                         if (libraryState.value.storagePermissionStatus == StoragePermissionStatus.GRANTED) {
-                            refreshDeviceStorage(forceRefresh = false)
+                            // A MediaStore change may arrive while an earlier scan is running.
+                            // Force a fresh pass so the deletion/change is not silently skipped.
+                            refreshDeviceStorage(forceRefresh = true)
                         }
                     }
                 }
