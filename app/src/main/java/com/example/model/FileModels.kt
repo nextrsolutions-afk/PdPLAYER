@@ -26,25 +26,39 @@ object MediaSourceClassifier {
      * Identifies voice-note folders belonging to messaging apps so they can be
      * excluded from the Music library entirely, not just from the recorder tab.
      */
-    fun isMessagingAppVoiceNote(filePath: String?): Boolean {
+    fun isMessagingAppVoiceNote(fileName: String, filePath: String?): Boolean {
+        val name = fileName.lowercase(Locale.ROOT)
         val segments = filePath.orEmpty()
             .replace('\\', '/')
             .lowercase(Locale.ROOT)
             .split('/')
             .filter { it.isNotBlank() }
-        return segments.any { segment ->
-            segment == "whatsapp voice notes" ||
-                segment == "whatsapp audio" ||
-                segment == "telegram audio" ||
-                segment == "messenger audio" ||
-                segment == "voice messages" ||
-                segment == "voice"
-        } && segments.any { segment ->
-            segment == "whatsapp" || segment == "com.whatsapp" ||
-                segment == "telegram" || segment == "org.telegram.messenger" ||
-                segment == "messenger" || segment == "facebook" ||
-                segment == "com.facebook.orca" || segment == "com.facebook.katana"
+
+        val isWhatsApp = segments.any {
+            it == "whatsapp" || it == "com.whatsapp"
         }
+        val isTelegram = segments.any {
+            it == "telegram" || it == "org.telegram.messenger"
+        }
+        val isMessenger = segments.any {
+            it == "messenger" || it == "facebook" ||
+                it == "com.facebook.orca" || it == "com.facebook.katana"
+        }
+        val hasVoiceFolder = segments.any {
+            it in setOf(
+                "whatsapp voice notes", "voice notes", "voice messages",
+                "messenger audio", "telegram audio", "voice"
+            )
+        }
+        val voiceLikeName = name.startsWith("ptt-") ||
+            name.startsWith("aud-") ||
+            name.contains("voice_message") ||
+            name.contains("voice-note") ||
+            name.contains("voice_note") ||
+            name.contains("audio_message")
+
+        return (isWhatsApp || isTelegram || isMessenger) &&
+            (hasVoiceFolder || voiceLikeName)
     }
 
     /**
