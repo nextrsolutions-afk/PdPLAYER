@@ -76,18 +76,23 @@ jobs:
         run: ./gradlew :app:lintDebug
 
       - name: Prepare release signing key
-        if: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_regression == true)) && secrets.PDPLAYER_RELEASE_KEYSTORE_BASE64 != '' && secrets.PDPLAYER_RELEASE_STORE_PASSWORD != '' && secrets.PDPLAYER_RELEASE_KEY_ALIAS != '' && secrets.PDPLAYER_RELEASE_KEY_PASSWORD != '' }}
+        if: github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_regression == true)
         env:
           PDPLAYER_RELEASE_KEYSTORE_BASE64: ${{ secrets.PDPLAYER_RELEASE_KEYSTORE_BASE64 }}
           PDPLAYER_RELEASE_STORE_PASSWORD: ${{ secrets.PDPLAYER_RELEASE_STORE_PASSWORD }}
           PDPLAYER_RELEASE_KEY_ALIAS: ${{ secrets.PDPLAYER_RELEASE_KEY_ALIAS }}
           PDPLAYER_RELEASE_KEY_PASSWORD: ${{ secrets.PDPLAYER_RELEASE_KEY_PASSWORD }}
         run: |
-          echo "$PDPLAYER_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/pdplayer-release.keystore"
-          echo "PDPLAYER_RELEASE_STORE_FILE=$RUNNER_TEMP/pdplayer-release.keystore" >> "$GITHUB_ENV"
-          echo "PDPLAYER_RELEASE_STORE_PASSWORD=$PDPLAYER_RELEASE_STORE_PASSWORD" >> "$GITHUB_ENV"
-          echo "PDPLAYER_RELEASE_KEY_ALIAS=$PDPLAYER_RELEASE_KEY_ALIAS" >> "$GITHUB_ENV"
-          echo "PDPLAYER_RELEASE_KEY_PASSWORD=$PDPLAYER_RELEASE_KEY_PASSWORD" >> "$GITHUB_ENV"
+          if [[ -n "$PDPLAYER_RELEASE_KEYSTORE_BASE64" && -n "$PDPLAYER_RELEASE_STORE_PASSWORD" && -n "$PDPLAYER_RELEASE_KEY_ALIAS" && -n "$PDPLAYER_RELEASE_KEY_PASSWORD" ]]; then
+            echo "$PDPLAYER_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/pdplayer-release.keystore"
+            echo "PDPLAYER_RELEASE_STORE_FILE=$RUNNER_TEMP/pdplayer-release.keystore" >> "$GITHUB_ENV"
+            echo "PDPLAYER_RELEASE_STORE_PASSWORD=$PDPLAYER_RELEASE_STORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "PDPLAYER_RELEASE_KEY_ALIAS=$PDPLAYER_RELEASE_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "PDPLAYER_RELEASE_KEY_PASSWORD=$PDPLAYER_RELEASE_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "Release signing key prepared."
+          else
+            echo "::notice::Release signing secrets are not configured; the release APK will be unsigned."
+          fi
 
       - name: Build optimized release variant
         id: release-build
