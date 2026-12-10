@@ -280,6 +280,36 @@ private class PrivateVaultRepository(context: Context) {
         return false
     }
 
+    /**
+     * Destructive recovery path for a forgotten Private Folder credential.
+     * Removing the Android Keystore key first makes every existing vault ciphertext
+     * permanently unreadable. File cleanup is best-effort and never runs unless
+     * the key-removal step has completed successfully.
+     */
+    fun resetVault(): String {
+        val children = vaultDirectory.listFiles()
+            ?: error("Unable to inspect Private Folder storage. Nothing was reset.")
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        if (keyStore.containsAlias(KEY_ALIAS)) {
+            keyStore.deleteEntry(KEY_ALIAS)
+        }
+        check(!keyStore.containsAlias(KEY_ALIAS)) {
+            "The Private Folder key could not be removed. Your data was not reset."
+        }
+
+        var cleanupComplete = true
+        children.forEach { child ->
+            if (child.exists() && !child.delete() && child.exists()) {
+                cleanupComplete = false
+            }
+        }
+        return if (cleanupComplete) {
+            "Private Folder reset. Its previous encrypted data can no longer be recovered. You can set it up again."
+        } else {
+            "Private Folder reset and its encryption key was destroyed. Some encrypted storage files could not be cleaned up, but they can no longer be decrypted."
+        }
+    }
+
     private fun deleteOriginal(uri: Uri): Boolean {
         return try {
             when {
@@ -440,6 +470,7 @@ fun PrivateFolderScreen(onBack: () -> Unit) {
     var status by remember { mutableStateOf("Private files are encrypted. Moving a file removes its original only after encryption is verified.") }
     var pendingExport by remember { mutableStateOf<PrivateVaultRecord?>(null) }
     var pendingDelete by remember { mutableStateOf<PrivateVaultRecord?>(null) }
+    var showResetConfirmation by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
 
     fun lockVault() {
@@ -612,6 +643,13 @@ fun PrivateFolderScreen(onBack: () -> Unit) {
             Button(onClick = { authenticate() }, modifier = Modifier.fillMaxWidth()) {
                 Text("Unlock with fingerprint or device PIN")
             }
+            TextButton(
+                enabled = !busy,
+                onClick = { showResetConfirmation = true },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Forgot PIN? Reset Private Folder")
+            }
             OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
                 Text("Back to Files")
             }
@@ -688,6 +726,47 @@ fun PrivateFolderScreen(onBack: () -> Unit) {
                 }
             }
         }
+    }
+
+    if (showResetConfirmation) {
+        AlertDialog(
+            onDismissRequest = { if (!busy) showResetConfirmation = false },
+            title = { Text("Reset Private Folder?") },
+            text = {
+                Text(
+                    "If you forgot your PIN, resetting is the only way to start again. " +
+                        "Reset permanently destroys the encryption key and deletes all files stored in Private Folder. " +
+                        "Your private data will be lost and cannot be recovered. This does not delete files outside Private Folder. " +
+                        "Continue only if you accept permanent data loss."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        showResetConfirmation = false
+                        scope.launch {
+                            busy = true
+                            val result = withContext(Dispatchers.IO) {
+                                runCatching { repository.resetVault() }
+                            }
+                            busy = false
+                            status = result.getOrElse {
+                                it.message ?: "Private Folder could not be reset. Existing data was not intentionally changed."
+                            }
+                            files = emptyList()
+                            unlocked = false
+                        }
+                    }
+                ) { Text("Permanently reset") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = { showResetConfirmation = false }
+                ) { Text("Cancel") }
+            }
+        )
     }
 
     pendingDelete?.let { file ->
