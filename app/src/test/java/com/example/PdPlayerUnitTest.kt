@@ -49,6 +49,15 @@ class PdPlayerUnitTest {
         assertTrue(!MediaSourceClassifier.isVoiceRecording(
             "song.mp3", "/storage/emulated/0/VidMate/Songs/song.mp3"
         ))
+        assertTrue(MediaSourceClassifier.isMessagingAppVoiceNote(
+            "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Voice Notes/PTT-20261210-WA0001.opus"
+        ))
+        assertTrue(MediaSourceClassifier.isMessagingAppVoiceNote(
+            "/storage/emulated/0/Telegram/Telegram Audio/voice_001.ogg"
+        ))
+        assertTrue(!MediaSourceClassifier.isMessagingAppVoiceNote(
+            "/storage/emulated/0/Recordings/Voice Recorder/recording_001.m4a"
+        ))
         assertEquals("VidMate Songs", MediaSourceClassifier.sourceFolderLabel(
             "/storage/emulated/0/VidMate/Songs/song.mp3"
         ))
