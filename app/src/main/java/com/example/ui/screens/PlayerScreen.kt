@@ -67,6 +67,7 @@ import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -163,6 +164,8 @@ fun PlayerScreen(
     onStepQueue: (Int) -> Unit,
     onJumpToQueueIndex: (Int) -> Unit,
     onSetSpeed: (Float) -> Unit,
+    onSetSleepTimer: (Int) -> Unit,
+    onCancelSleepTimer: () -> Unit,
     onSetAspectRatio: (AspectRatioMode) -> Unit,
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
@@ -199,6 +202,8 @@ fun PlayerScreen(
     var queueSheetOpen by remember { mutableStateOf(false) }
     var bookmarkSheetOpen by remember { mutableStateOf(false) }
     var equalizerSheetOpen by remember { mutableStateOf(false) }
+    var sleepTimerSheetOpen by remember { mutableStateOf(false) }
+    var timerNowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     var equalizerInstance by remember { mutableStateOf<Equalizer?>(null) }
     var equalizerUnavailable by remember { mutableStateOf(false) }
     var equalizerEnabled by remember { mutableStateOf(false) }
@@ -249,6 +254,13 @@ fun PlayerScreen(
         }
     }
 
+    LaunchedEffect(state.sleepTimerEndAtMs) {
+        while (state.sleepTimerEndAtMs != null) {
+            timerNowMs = System.currentTimeMillis()
+            delay(1_000L)
+        }
+    }
+
     // Auto-hide gesture indicator
     LaunchedEffect(gestureOverlay) {
         if (gestureOverlay != null && dragSeekTargetMs == null) {
@@ -270,6 +282,7 @@ fun PlayerScreen(
         queueSheetOpen,
         bookmarkSheetOpen,
         equalizerSheetOpen,
+        sleepTimerSheetOpen,
         isAudio,
         touchExploration
     ) {
@@ -848,6 +861,17 @@ fun PlayerScreen(
                         )
                     }
 
+                    IconButton(
+                        onClick = { sleepTimerSheetOpen = true },
+                        modifier = Modifier.testTag("player_sleep_timer_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Timer,
+                            contentDescription = "Sleep timer",
+                            tint = if (state.sleepTimerEndAtMs != null) PdColors.MintDark else Color.White
+                        )
+                    }
+
                     Text(
                         text = item.displayTitle,
                         style = MaterialTheme.typography.titleMedium,
@@ -1254,6 +1278,65 @@ fun PlayerScreen(
             onResetSync = onResetSubtitleSync,
             onUpdatePreferences = onUpdatePreferences
         )
+    }
+
+    if (sleepTimerSheetOpen) {
+        val remainingSeconds = state.sleepTimerEndAtMs?.let {
+            ((it - timerNowMs) / 1_000L).coerceAtLeast(0L)
+        }
+        ModalBottomSheet(
+            onDismissRequest = { sleepTimerSheetOpen = false },
+            containerColor = PdColors.DarkSurface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Sleep timer",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = PdColors.DarkTextPrimary
+                )
+                if (remainingSeconds != null) {
+                    val minutesLeft = remainingSeconds / 60L
+                    val secondsLeft = remainingSeconds % 60L
+                    Text(
+                        text = "Playback will pause in %d:%02d".format(minutesLeft, secondsLeft),
+                        color = PdColors.MintDark,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    TextButton(
+                        onClick = {
+                            onCancelSleepTimer()
+                            sleepTimerSheetOpen = false
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("player_cancel_sleep_timer_button")
+                    ) {
+                        Text("Cancel active timer")
+                    }
+                } else {
+                    Text(
+                        text = "Playback pauses automatically when the selected time expires. The timer continues while the player is minimized.",
+                        color = PdColors.DarkTextSecondary,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+                listOf(5, 10, 15, 30, 45, 60, 90, 120).forEach { minutes ->
+                    TextButton(
+                        onClick = {
+                            onSetSleepTimer(minutes)
+                            sleepTimerSheetOpen = false
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("player_sleep_timer_" + minutes + "_minutes")
+                    ) {
+                        Text("Pause after $minutes minutes")
+                    }
+                }
+            }
+        }
     }
 
     if (bookmarkSheetOpen) {
