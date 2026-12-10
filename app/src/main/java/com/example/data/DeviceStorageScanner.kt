@@ -119,7 +119,16 @@ class DeviceStorageScanner(
         } catch (_: Exception) {
             emptyList()
         }
-        val configuredRootCount = configuredRoots.size
+        val configuredRootCount = configuredRoots
+            .map { root ->
+                try {
+                    root.canonicalPath
+                } catch (_: Exception) {
+                    root.absolutePath
+                }
+            }
+            .distinct()
+            .size
         val roots = accessibleRoots(configuredRoots)
         val visitedDirs = HashSet<String>()
         val queue = ArrayDeque<Pair<File, Int>>()
