@@ -471,6 +471,7 @@ fun PrivateFolderScreen(onBack: () -> Unit) {
     var pendingExport by remember { mutableStateOf<PrivateVaultRecord?>(null) }
     var pendingDelete by remember { mutableStateOf<PrivateVaultRecord?>(null) }
     var showResetConfirmation by remember { mutableStateOf(false) }
+    var showFinalResetConfirmation by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
 
     fun lockVault() {
@@ -734,10 +735,8 @@ fun PrivateFolderScreen(onBack: () -> Unit) {
             title = { Text("Reset Private Folder?") },
             text = {
                 Text(
-                    "If you forgot your PIN, resetting is the only way to start again. " +
-                        "Reset permanently destroys the encryption key and deletes all files stored in Private Folder. " +
-                        "Your private data will be lost and cannot be recovered. This does not delete files outside Private Folder. " +
-                        "Continue only if you accept permanent data loss."
+                    "This reset permanently destroys the encryption key and makes every file in Private Folder unrecoverable. " +
+                        "Files outside Private Folder are not affected. You cannot restore the private files after this action."
                 )
             },
             confirmButton = {
@@ -745,17 +744,48 @@ fun PrivateFolderScreen(onBack: () -> Unit) {
                     enabled = !busy,
                     onClick = {
                         showResetConfirmation = false
+                        showFinalResetConfirmation = true
+                    }
+                ) { Text("Continue") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = { showResetConfirmation = false }
+                ) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showFinalResetConfirmation) {
+        AlertDialog(
+            onDismissRequest = { if (!busy) showFinalResetConfirmation = false },
+            title = { Text("Confirm permanent data loss") },
+            text = {
+                Text(
+                    "FINAL WARNING: all encrypted Private Folder files will become permanently inaccessible. " +
+                        "Only continue if you understand that this cannot be undone."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        showFinalResetConfirmation = false
                         scope.launch {
                             busy = true
                             val result = withContext(Dispatchers.IO) {
                                 runCatching { repository.resetVault() }
                             }
                             busy = false
-                            status = result.getOrElse {
-                                it.message ?: "Private Folder could not be reset. Existing data was not intentionally changed."
+                            if (result.isSuccess) {
+                                files = emptyList()
+                                unlocked = false
+                                status = "Private Folder reset. You can set it up again."
+                            } else {
+                                status = result.exceptionOrNull()?.message
+                                    ?: "Private Folder could not be reset."
                             }
-                            files = emptyList()
-                            unlocked = false
                         }
                     }
                 ) { Text("Permanently reset") }
@@ -763,7 +793,7 @@ fun PrivateFolderScreen(onBack: () -> Unit) {
             dismissButton = {
                 TextButton(
                     enabled = !busy,
-                    onClick = { showResetConfirmation = false }
+                    onClick = { showFinalResetConfirmation = false }
                 ) { Text("Cancel") }
             }
         )
