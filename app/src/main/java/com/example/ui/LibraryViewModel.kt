@@ -20,6 +20,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.text.CueGroup
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -96,6 +97,7 @@ data class PlayerUiState(
         get() = queue.getOrNull(currentIndex)
 }
 
+@UnstableApi
 class LibraryViewModel internal constructor(
     application: Application,
     autoConnectMediaController: Boolean
