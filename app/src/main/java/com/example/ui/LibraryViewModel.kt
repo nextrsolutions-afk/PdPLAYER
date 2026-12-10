@@ -91,6 +91,7 @@ data class PlayerUiState(
     val activeSubtitleText: String? = null,
     val videoAspectRatio: Float = 16f / 9f,
     val audioSessionId: Int = 0,
+    val sleepTimerEndAtMs: Long? = null,
     val errorMessage: String? = null
 ) {
     val currentItem: MediaItem?
@@ -134,6 +135,7 @@ class LibraryViewModel internal constructor(
     private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var playbackRequestToken = 0L
     private var tickerJob: Job? = null
+    private var sleepTimerJob: Job? = null
     private var activeImportJob: Job? = null
     private var deviceScanJob: Job? = null
     private var observerDebounceJob: Job? = null
@@ -958,6 +960,28 @@ class LibraryViewModel internal constructor(
         val controller = _controllerFlow.value ?: return
         controller.setPlaybackSpeed(speed)
         _playerState.value = _playerState.value.copy(speed = speed)
+    }
+
+    fun setSleepTimer(minutes: Int) {
+        if (minutes !in 1..240) return
+        sleepTimerJob?.cancel()
+        val endAt = System.currentTimeMillis() + minutes * 60_000L
+        _playerState.value = _playerState.value.copy(sleepTimerEndAtMs = endAt)
+        sleepTimerJob = viewModelScope.launch {
+            delay(minutes * 60_000L)
+            if (_playerState.value.sleepTimerEndAtMs == endAt) {
+                _controllerFlow.value?.pause()
+                _playerState.value = _playerState.value.copy(sleepTimerEndAtMs = null)
+                _toastMessage.value = "Sleep timer finished. Playback paused."
+            }
+        }
+    }
+
+    fun cancelSleepTimer() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        _playerState.value = _playerState.value.copy(sleepTimerEndAtMs = null)
+        _toastMessage.value = "Sleep timer cancelled."
     }
 
     fun setAspectRatioMode(mode: AspectRatioMode) {
