@@ -61,6 +61,24 @@ object MediaSourceClassifier {
             (hasVoiceFolder || voiceLikeName)
     }
 
+    fun classificationLabel(fileName: String, filePath: String?): String? {
+        if (isMessagingAppVoiceNote(fileName, filePath)) {
+            val segments = filePath.orEmpty()
+                .replace('\\', '/')
+                .lowercase(Locale.ROOT)
+                .split('/')
+                .filter { it.isNotBlank() }
+            return when {
+                segments.any { it == "whatsapp" || it == "com.whatsapp" } -> "WhatsApp voice note"
+                segments.any { it == "telegram" || it == "org.telegram.messenger" } -> "Telegram voice message"
+                segments.any { it == "messenger" || it == "com.facebook.orca" } -> "Messenger voice message"
+                segments.any { it == "facebook" || it == "com.facebook.katana" } -> "Facebook audio message"
+                else -> "Messaging voice note"
+            }
+        }
+        return if (isVoiceRecording(fileName, filePath)) "Device voice recording" else null
+    }
+
     /**
      * Only classify files created by a device recording app.
      * Messaging-app voice notes are received/sent media, not device recordings,
