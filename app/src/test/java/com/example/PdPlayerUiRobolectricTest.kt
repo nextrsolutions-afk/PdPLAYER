@@ -2,7 +2,6 @@ package com.example
 
 import android.app.Application
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.test.assertDoesNotExist
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasTestTag
@@ -181,7 +180,7 @@ class PdPlayerUiRobolectricTest {
         composeRule.onNodeWithText("Songs · 1").assertIsDisplayed()
         composeRule.onNodeWithText("Device recordings · 1").assertIsDisplayed()
         composeRule.onNodeWithText("Song.mp3").assertIsDisplayed()
-        composeRule.onNodeWithText("PTT-20261210-WA0001.opus").assertDoesNotExist()
+        assertTrue(composeRule.onAllNodesWithText("PTT-20261210-WA0001.opus").fetchSemanticsNodes().isEmpty())
 
         composeRule.onNodeWithTag("music_voice_recordings_section").performClick()
         composeRule.waitForIdle()
@@ -250,6 +249,10 @@ class PdPlayerUiRobolectricTest {
                     onStepQueue = {},
                     onJumpToQueueIndex = {},
                     onSetSpeed = {},
+                    onSetSleepTimer = {},
+                    onCancelSleepTimer = {},
+                    onToggleAbLoopPoint = {},
+                    onClearAbLoop = {},
                     onSetAspectRatio = {},
                     onToggleShuffle = {},
                     onCycleRepeat = {},
