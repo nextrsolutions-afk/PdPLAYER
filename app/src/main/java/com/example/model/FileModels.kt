@@ -23,6 +23,31 @@ object MediaSourceClassifier {
     )
 
     /**
+     * Identifies voice-note folders belonging to messaging apps so they can be
+     * excluded from the Music library entirely, not just from the recorder tab.
+     */
+    fun isMessagingAppVoiceNote(filePath: String?): Boolean {
+        val segments = filePath.orEmpty()
+            .replace('\\', '/')
+            .lowercase(Locale.ROOT)
+            .split('/')
+            .filter { it.isNotBlank() }
+        return segments.any { segment ->
+            segment == "whatsapp voice notes" ||
+                segment == "whatsapp audio" ||
+                segment == "telegram audio" ||
+                segment == "messenger audio" ||
+                segment == "voice messages" ||
+                segment == "voice"
+        } && segments.any { segment ->
+            segment == "whatsapp" || segment == "com.whatsapp" ||
+                segment == "telegram" || segment == "org.telegram.messenger" ||
+                segment == "messenger" || segment == "facebook" ||
+                segment == "com.facebook.orca" || segment == "com.facebook.katana"
+        }
+    }
+
+    /**
      * Only classify files created by a device recording app.
      * Messaging-app voice notes are received/sent media, not device recordings,
      * and must remain in the normal audio library rather than this section.
