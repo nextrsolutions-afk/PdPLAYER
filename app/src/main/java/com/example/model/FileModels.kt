@@ -50,6 +50,9 @@ object MediaSourceClassifier {
                 "messenger audio", "telegram audio", "voice"
             )
         }
+        // WhatsApp's PTT filename format remains identifiable even when a
+        // file was imported and its original source path is no longer available.
+        val whatsappPttName = Regex("^ptt-\\d{8}-wa\\d+\\..+$").matches(name)
         val voiceLikeName = name.startsWith("ptt-") ||
             name.startsWith("aud-") ||
             name.contains("voice_message") ||
@@ -57,8 +60,9 @@ object MediaSourceClassifier {
             name.contains("voice_note") ||
             name.contains("audio_message")
 
-        return (isWhatsApp || isTelegram || isMessenger) &&
-            (hasVoiceFolder || voiceLikeName)
+        return whatsappPttName ||
+            ((isWhatsApp || isTelegram || isMessenger) &&
+                (hasVoiceFolder || voiceLikeName))
     }
 
     fun classificationLabel(fileName: String, filePath: String?): String? {
@@ -69,6 +73,7 @@ object MediaSourceClassifier {
                 .split('/')
                 .filter { it.isNotBlank() }
             return when {
+                Regex("^ptt-\\d{8}-wa\\d+\\..+$").matches(fileName.lowercase(Locale.ROOT)) -> "WhatsApp voice note"
                 segments.any { it == "whatsapp" || it == "com.whatsapp" } -> "WhatsApp voice note"
                 segments.any { it == "telegram" || it == "org.telegram.messenger" } -> "Telegram voice message"
                 segments.any { it == "messenger" || it == "com.facebook.orca" } -> "Messenger voice message"
