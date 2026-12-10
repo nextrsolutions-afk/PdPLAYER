@@ -127,7 +127,8 @@ fun MediaCategoryScreen(
     val displayItems = remember(items, kind, showVoiceRecordings) {
         if (kind != MediaKind.AUDIO) items
         else items.filter { item ->
-            MediaSourceClassifier.isVoiceRecording(item.name, item.deviceFilePath) == showVoiceRecordings
+            !MediaSourceClassifier.isMessagingAppVoiceNote(item.deviceFilePath) &&
+                MediaSourceClassifier.isVoiceRecording(item.name, item.deviceFilePath) == showVoiceRecordings
         }
     }
     val visibleItems = remember(displayItems, visibleLimit) {
