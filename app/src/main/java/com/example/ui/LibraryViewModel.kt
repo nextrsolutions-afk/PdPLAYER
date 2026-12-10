@@ -144,6 +144,7 @@ class LibraryViewModel internal constructor(
     private var mediaObserver: ContentObserver? = null
     private var lastScanCompletedAtMs: Long = 0L
     private var lastPersistedPositionTick = 0L
+    private var lastAbLoopSeekAtMs = 0L
     private var pendingResumeSeekMs: Long? = null
     private var pendingPlayRequest: Pair<List<MediaItem>, Int>? = null
 
@@ -996,6 +997,7 @@ class LibraryViewModel internal constructor(
         val current = _playerState.value
         when {
             current.abLoopStartMs == null || current.abLoopEndMs != null -> {
+                lastAbLoopSeekAtMs = 0L
                 _playerState.value = current.copy(abLoopStartMs = position, abLoopEndMs = null)
                 _toastMessage.value = "A point set at " + com.example.model.formatDuration(position) + ". Set B point later."
             }
@@ -1008,6 +1010,7 @@ class LibraryViewModel internal constructor(
     }
 
     fun clearAbLoop() {
+        lastAbLoopSeekAtMs = 0L
         _playerState.value = _playerState.value.copy(abLoopStartMs = null, abLoopEndMs = null)
         _toastMessage.value = "A-B loop cleared."
     }
@@ -1218,8 +1221,18 @@ class LibraryViewModel internal constructor(
                     var pos = controller.currentPosition.coerceAtLeast(0L)
                     val loopStart = playerUi.abLoopStartMs
                     val loopEnd = playerUi.abLoopEndMs
-                    if (controller.isPlaying && loopStart != null && loopEnd != null && pos >= loopEnd) {
+                    val now = System.currentTimeMillis()
+                    if (
+                        controller.isPlaying &&
+                        loopStart != null &&
+                        loopEnd != null &&
+                        pos >= loopEnd &&
+                        now - lastAbLoopSeekAtMs >= 750L
+                    ) {
+                        // Avoid issuing another seek every 250 ms while ExoPlayer
+                        // is still applying the previous A-point seek.
                         controller.seekTo(loopStart)
+                        lastAbLoopSeekAtMs = now
                         pos = loopStart
                     }
                     val dur = controller.duration.takeIf { it != C.TIME_UNSET && it > 0L }
@@ -1232,7 +1245,6 @@ class LibraryViewModel internal constructor(
                         durationMs = dur,
                         isPlaying = controller.isPlaying
                     )
-                    val now = System.currentTimeMillis()
                     if (controller.isPlaying && now - lastPersistedPositionTick >= 5000L) {
                         lastPersistedPositionTick = now
                         persistCurrentPosition(force = false)
