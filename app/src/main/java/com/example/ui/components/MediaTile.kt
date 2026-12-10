@@ -53,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.MediaItem
+import com.example.model.MediaSourceClassifier
 import com.example.model.MediaKind
 import com.example.model.formatBytes
 import com.example.model.formatDuration
@@ -481,5 +482,9 @@ fun buildMediaMetaSummary(item: MediaItem): String = buildString {
         append(" · External")
     } else if (item.isDeviceFile) {
         append(" · Device")
+    }
+    MediaSourceClassifier.sourceFolderLabel(item.deviceFilePath)?.let {
+        append(" · Source: ")
+        append(it)
     }
 }

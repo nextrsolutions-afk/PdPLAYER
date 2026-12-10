@@ -3,10 +3,12 @@ package com.example
 import android.app.Application
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
@@ -130,6 +132,63 @@ class PdPlayerUiRobolectricTest {
     }
 
     @Test
+    fun musicScreenClearlySeparatesSongsFromDeviceRecordingsAndHidesChatVoiceNotes() {
+        val state = LibraryState(
+            ready = true,
+            items = listOf(
+                MediaItem(
+                    id = "song",
+                    name = "Song.mp3",
+                    storedName = "song.mp3",
+                    kind = MediaKind.AUDIO,
+                    sizeBytes = 1024L,
+                    deviceFilePath = "/storage/emulated/0/Music/Song.mp3"
+                ),
+                MediaItem(
+                    id = "rec",
+                    name = "recording_001.m4a",
+                    storedName = "recording_001.m4a",
+                    kind = MediaKind.AUDIO,
+                    sizeBytes = 2048L,
+                    deviceFilePath = "/storage/emulated/0/Recordings/Voice Recorder/recording_001.m4a"
+                ),
+                MediaItem(
+                    id = "wa",
+                    name = "PTT-20261210-WA0001.opus",
+                    storedName = "voice.opus",
+                    kind = MediaKind.AUDIO,
+                    sizeBytes = 512L,
+                    deviceFilePath = "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Voice Notes/PTT-20261210-WA0001.opus"
+                )
+            ),
+            themeMode = ThemeMode.DARK
+        )
+
+        composeRule.setContent {
+            PdPlayerTheme(themeMode = ThemeMode.DARK) {
+                MediaCategoryScreen(
+                    state = state,
+                    kind = MediaKind.AUDIO,
+                    onImportClick = {},
+                    onOpenMedia = { _, _ -> },
+                    onToggleFavorite = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Songs · 1").assertIsDisplayed()
+        composeRule.onNodeWithText("Device recordings · 1").assertIsDisplayed()
+        composeRule.onNodeWithText("Song.mp3").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("PTT-20261210-WA0001.opus").fetchSemanticsNodes().isEmpty())
+
+        composeRule.onNodeWithTag("music_voice_recordings_section").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("recording_001.m4a").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("PTT-20261210-WA0001.opus").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
     fun fileManagerTabsAndPlaylistUiWork() {
         val state = sampleState()
 
@@ -186,9 +245,14 @@ class PdPlayerUiRobolectricTest {
                     onClose = {},
                     onTogglePlayPause = {},
                     onSeekTo = {},
+                    onAddBookmark = {},
                     onStepQueue = {},
                     onJumpToQueueIndex = {},
                     onSetSpeed = {},
+                    onSetSleepTimer = {},
+                    onCancelSleepTimer = {},
+                    onToggleAbLoopPoint = {},
+                    onClearAbLoop = {},
                     onSetAspectRatio = {},
                     onToggleShuffle = {},
                     onCycleRepeat = {},
@@ -244,9 +308,14 @@ class PdPlayerUiRobolectricTest {
                     onClose = {},
                     onTogglePlayPause = {},
                     onSeekTo = {},
+                    onAddBookmark = {},
                     onStepQueue = {},
                     onJumpToQueueIndex = {},
                     onSetSpeed = {},
+                    onSetSleepTimer = {},
+                    onCancelSleepTimer = {},
+                    onToggleAbLoopPoint = {},
+                    onClearAbLoop = {},
                     onSetAspectRatio = { chosenRatio = it },
                     onToggleShuffle = {},
                     onCycleRepeat = {},
@@ -303,9 +372,14 @@ class PdPlayerUiRobolectricTest {
                     onClose = {},
                     onTogglePlayPause = {},
                     onSeekTo = {},
+                    onAddBookmark = {},
                     onStepQueue = {},
                     onJumpToQueueIndex = {},
                     onSetSpeed = {},
+                    onSetSleepTimer = {},
+                    onCancelSleepTimer = {},
+                    onToggleAbLoopPoint = {},
+                    onClearAbLoop = {},
                     onSetAspectRatio = {},
                     onToggleShuffle = {},
                     onCycleRepeat = {},
@@ -380,7 +454,7 @@ class PdPlayerUiRobolectricTest {
                 LibraryShell(
                     viewModel = vm,
                     isInPipMode = false,
-                    onLaunchFilePicker = {},
+                    onLaunchPhotoPicker = {},
                     onLaunchFolderCopyPicker = {},
                     onLaunchLinkExternalFolder = {},
                     onLaunchSubtitlePicker = {},
@@ -393,19 +467,21 @@ class PdPlayerUiRobolectricTest {
         }
         composeRule.waitForIdle()
 
+        // Validate navigation selection independently of device-specific empty-state content.
         composeRule.onNodeWithTag("nav_tab_videos").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("No Videos yet").assertIsDisplayed()
+        composeRule.onNodeWithTag("nav_tab_videos").assertIsSelected()
 
         composeRule.onNodeWithTag("nav_tab_music").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("No Music yet").assertIsDisplayed()
+        composeRule.onNodeWithTag("nav_tab_music").assertIsSelected()
 
         composeRule.onNodeWithTag("nav_tab_files").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_files").assertIsSelected()
         composeRule.onNodeWithText("File manager").assertIsDisplayed()
 
-        composeRule.onNodeWithTag("nav_tab_settings").performClick()
+        composeRule.onNodeWithTag("open_settings_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_list").assertIsDisplayed()
     }
@@ -421,7 +497,7 @@ class PdPlayerUiRobolectricTest {
                 LibraryShell(
                     viewModel = vm,
                     isInPipMode = false,
-                    onLaunchFilePicker = {},
+                    onLaunchPhotoPicker = {},
                     onLaunchFolderCopyPicker = {},
                     onLaunchLinkExternalFolder = {},
                     onLaunchSubtitlePicker = {},

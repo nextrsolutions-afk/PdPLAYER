@@ -1,0 +1,129 @@
+name: PD PLAYER Android APK
+# Pushes to the development branch run full validation; pull requests run fast checks.
+
+on:
+  push:
+    branches:
+      - "ci/build-debug-apk"
+  pull_request:
+    branches:
+      - "main"
+  schedule:
+    # Full regression every day at 02:00 UTC (07:00 Pakistan time).
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+    inputs:
+      full_regression:
+        description: "Run the complete test suite, lint, and release build"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pdplayer-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-debug-apk:
+    name: Fast checks and debug APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK tools
+        uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: platform-tools
+          accept-android-sdk-licenses: true
+
+      - name: Install Android SDK platform 37.2
+        run: sdkmanager "platforms;android-37.2"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: Build debug APK and run fast unit tests
+        id: fast-checks
+        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.full_regression != true)
+        run: ./gradlew :app:assembleDebug :app:testFastDebugUnitTest
+
+      - name: Build debug APK for full regression
+        id: full-build
+        if: github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_regression == true)
+        run: ./gradlew :app:assembleDebug
+
+      - name: Run complete unit and Robolectric regression suite
+        if: github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_regression == true)
+        run: ./gradlew :app:testDebugUnitTest
+
+      - name: Run Android lint
+        if: github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_regression == true)
+        run: ./gradlew :app:lintDebug
+
+      - name: Prepare release signing key
+        if: github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_regression == true)
+        env:
+          PDPLAYER_RELEASE_KEYSTORE_BASE64: ${{ secrets.PDPLAYER_RELEASE_KEYSTORE_BASE64 }}
+          PDPLAYER_RELEASE_STORE_PASSWORD: ${{ secrets.PDPLAYER_RELEASE_STORE_PASSWORD }}
+          PDPLAYER_RELEASE_KEY_ALIAS: ${{ secrets.PDPLAYER_RELEASE_KEY_ALIAS }}
+          PDPLAYER_RELEASE_KEY_PASSWORD: ${{ secrets.PDPLAYER_RELEASE_KEY_PASSWORD }}
+        run: |
+          if [[ -n "$PDPLAYER_RELEASE_KEYSTORE_BASE64" && -n "$PDPLAYER_RELEASE_STORE_PASSWORD" && -n "$PDPLAYER_RELEASE_KEY_ALIAS" && -n "$PDPLAYER_RELEASE_KEY_PASSWORD" ]]; then
+            echo "$PDPLAYER_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/pdplayer-release.keystore"
+            echo "PDPLAYER_RELEASE_STORE_FILE=$RUNNER_TEMP/pdplayer-release.keystore" >> "$GITHUB_ENV"
+            echo "PDPLAYER_RELEASE_STORE_PASSWORD=$PDPLAYER_RELEASE_STORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "PDPLAYER_RELEASE_KEY_ALIAS=$PDPLAYER_RELEASE_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "PDPLAYER_RELEASE_KEY_PASSWORD=$PDPLAYER_RELEASE_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "Release signing key prepared."
+          else
+            echo "::notice::Release signing secrets are not configured; the release APK will be unsigned."
+          fi
+
+      - name: Build optimized release variant
+        id: release-build
+        if: github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_regression == true)
+        run: ./gradlew :app:assembleRelease
+
+      - name: Upload debug APK
+        if: always() && (steps.fast-checks.outcome == 'success' || steps.full-build.outcome == 'success')
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: PD-PLAYER-debug-APK
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload release APK
+        if: always() && steps.release-build.outcome == 'success'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: PD-PLAYER-release-APK
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build and test reports
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: PD-PLAYER-build-reports
+          path: |
+            app/build/reports/
+            app/build/test-results/
+          if-no-files-found: warn
+          retention-days: 14

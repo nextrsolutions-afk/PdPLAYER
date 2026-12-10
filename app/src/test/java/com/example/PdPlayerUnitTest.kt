@@ -4,6 +4,7 @@ import androidx.media3.common.PlaybackException
 import com.example.data.PlaybackGestures
 import com.example.data.SubtitleParser
 import com.example.model.MediaKind
+import com.example.model.MediaSourceClassifier
 import com.example.model.formatBytes
 import com.example.model.formatDuration
 import com.example.model.mediaKindForName
@@ -23,6 +24,100 @@ class PdPlayerUnitTest {
         assertEquals(MediaKind.AUDIO, mediaKindForName("voice.opus"))
         assertNull(mediaKindForName("document.pdf"))
         assertNull(mediaKindForName("noextension"))
+    }
+
+    @Test
+    fun onlyDeviceRecorderFilesAppearInVoiceRecordingsSection() {
+        assertTrue(MediaSourceClassifier.isVoiceRecording(
+            "recording_001.m4a", "/storage/emulated/0/Recordings/Voice Recorder/recording_001.m4a"
+        ))
+        assertTrue(MediaSourceClassifier.isVoiceRecording(
+            "20261210_083000.m4a", "/storage/emulated/0/Recordings/20261210_083000.m4a"
+        ))
+        assertTrue(!MediaSourceClassifier.isVoiceRecording(
+            "PTT-20261210-WA0001.opus", "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Voice Notes/PTT-20261210-WA0001.opus"
+        ))
+        assertTrue(!MediaSourceClassifier.isVoiceRecording(
+            "voice_message.m4a", "/storage/emulated/0/Messenger/Audio/voice_message.m4a"
+        ))
+        assertTrue(!MediaSourceClassifier.isVoiceRecording(
+            "message.m4a", "/storage/emulated/0/Android/data/com.facebook.orca/files/message.m4a"
+        ))
+        assertTrue(!MediaSourceClassifier.isVoiceRecording(
+            "voice_001.ogg", "/storage/emulated/0/Telegram/Telegram Audio/voice_001.ogg"
+        ))
+        assertTrue(!MediaSourceClassifier.isVoiceRecording(
+            "song.mp3", "/storage/emulated/0/VidMate/Songs/song.mp3"
+        ))
+        assertTrue(MediaSourceClassifier.isMessagingAppVoiceNote(
+            "PTT-20261210-WA0001.opus",
+            "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Voice Notes/PTT-20261210-WA0001.opus"
+        ))
+        assertTrue(MediaSourceClassifier.isMessagingAppVoiceNote(
+            "PTT-20261210-WA0001.opus",
+            null
+        ))
+        assertEquals(
+            "WhatsApp voice note",
+            MediaSourceClassifier.classificationLabel("PTT-20261210-WA0001.opus", null)
+        )
+        assertTrue(MediaSourceClassifier.isMessagingAppVoiceNote(
+            "voice_001.ogg",
+            "/storage/emulated/0/Telegram/Telegram Audio/voice_001.ogg"
+        ))
+        assertTrue(MediaSourceClassifier.isMessagingAppVoiceNote(
+            "voice_message.m4a",
+            "/storage/emulated/0/Messenger/Audio/voice_message.m4a"
+        ))
+        assertEquals(
+            "WhatsApp voice note",
+            MediaSourceClassifier.classificationLabel(
+                "PTT-20261210-WA0001.opus",
+                "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Voice Notes/PTT-20261210-WA0001.opus"
+            )
+        )
+        assertEquals(
+            "Messenger voice message",
+            MediaSourceClassifier.classificationLabel(
+                "voice_message.m4a",
+                "/storage/emulated/0/Messenger/Audio/voice_message.m4a"
+            )
+        )
+        assertEquals(
+            "Facebook audio message",
+            MediaSourceClassifier.classificationLabel(
+                "audio_message.m4a",
+                "/storage/emulated/0/Android/data/com.facebook.katana/files/audio_message.m4a"
+            )
+        )
+        assertEquals(
+            "Telegram voice message",
+            MediaSourceClassifier.classificationLabel(
+                "voice_001.ogg",
+                "/storage/emulated/0/Telegram/Telegram Audio/voice_001.ogg"
+            )
+        )
+        assertEquals(
+            "Device voice recording",
+            MediaSourceClassifier.classificationLabel(
+                "recording_001.m4a",
+                "/storage/emulated/0/Recordings/Voice Recorder/recording_001.m4a"
+            )
+        )
+        assertTrue(!MediaSourceClassifier.isMessagingAppVoiceNote(
+            "song.mp3",
+            "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Audio/song.mp3"
+        ))
+        assertTrue(!MediaSourceClassifier.isMessagingAppVoiceNote(
+            "recording_001.m4a",
+            "/storage/emulated/0/Recordings/Voice Recorder/recording_001.m4a"
+        ))
+        assertEquals("VidMate Songs", MediaSourceClassifier.sourceFolderLabel(
+            "/storage/emulated/0/VidMate/Songs/song.mp3"
+        ))
+        assertEquals("Downloads", MediaSourceClassifier.sourceFolderLabel(
+            "/storage/emulated/0/Download/song.mp3"
+        ))
     }
 
     @Test

@@ -78,6 +78,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.media3.common.util.UnstableApi
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.DiscoveredFilterCategory
 import com.example.model.FileCategory
@@ -113,6 +114,7 @@ import com.example.ui.screens.MediaCategoryScreen
 import com.example.ui.screens.OldMediaScreen
 import com.example.ui.screens.PdfViewerScreen
 import com.example.ui.screens.PlayerScreen
+import com.example.ui.screens.PrivateFolderScreen
 import com.example.ui.screens.RecycleBinScreen
 import com.example.ui.screens.SafBrowserScreen
 import com.example.ui.screens.SettingsScreen
@@ -138,15 +140,16 @@ private enum class FileToolRoute {
     DUPLICATES,
     OLD_MEDIA,
     RECYCLE_BIN,
-    INSTALLED_APPS
+    INSTALLED_APPS,
+    PRIVATE_FOLDER
 }
 
+@UnstableApi
 @Composable
 fun LibraryShell(
     viewModel: LibraryViewModel,
     isInPipMode: Boolean,
     onLaunchPhotoPicker: (String) -> Unit = {},
-    onLaunchFilePicker: (String) -> Unit,
     onLaunchFolderCopyPicker: (String) -> Unit,
     onLaunchLinkExternalFolder: () -> Unit,
     onLaunchSubtitlePicker: () -> Unit,
@@ -200,7 +203,9 @@ fun LibraryShell(
     }
 
     val openEntryWithPermissions: (FileEntry) -> Unit = { entry ->
-        if (entry.category == FileCategory.AUDIO && state.preferences.backgroundAudioEnabled) {
+        val detectedCategory = FileTypeRegistry.classify(entry.name, entry.mimeType).category
+        val isAudio = entry.category == FileCategory.AUDIO || detectedCategory == FileCategory.AUDIO
+        if (isAudio && state.preferences.backgroundAudioEnabled) {
             onEnsureNotificationPermissionIfNeeded(MediaKind.AUDIO)
         }
         viewModel.openFileEntry(entry)
@@ -270,6 +275,28 @@ fun LibraryShell(
                             SnackbarHost(snackbarHostState)
                         }
                     },
+                    topBar = {
+                        if (!hasFullscreenOverlay) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(
+                                    onClick = { currentTabName = LibraryTab.SETTINGS.name },
+                                    modifier = Modifier.testTag("open_settings_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Tune,
+                                        contentDescription = "Settings",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    },
                     bottomBar = {
                         if (!useRail) {
                             Column {
@@ -283,7 +310,7 @@ fun LibraryShell(
                                     containerColor = MaterialTheme.colorScheme.surfaceVariant,
                                     windowInsets = WindowInsets.navigationBars
                                 ) {
-                                    LibraryTab.entries.forEach { tab ->
+                                    LibraryTab.entries.filter { it != LibraryTab.SETTINGS }.forEach { tab ->
                                         val selected = currentTab == tab
                                         NavigationBarItem(
                                             selected = selected,
@@ -326,7 +353,7 @@ fun LibraryShell(
                                 modifier = Modifier.fillMaxHeight()
                             ) {
                                 Spacer(modifier = Modifier.weight(0.1f))
-                                LibraryTab.entries.forEach { tab ->
+                                LibraryTab.entries.filter { it != LibraryTab.SETTINGS }.forEach { tab ->
                                     val selected = currentTab == tab
                                     NavigationRailItem(
                                         selected = selected,
@@ -485,7 +512,8 @@ fun LibraryShell(
                                             onRefreshDeviceScan = { viewModel.refreshDeviceStorage(forceRefresh = true) },
                                             onCancelDeviceScan = { viewModel.cancelDeviceScan() },
                                             requestedDiscoveredFilter = requestedDiscoveredFilter,
-                                            onClearRequestedDiscoveredFilter = { requestedDiscoveredFilter = null }
+                                            onClearRequestedDiscoveredFilter = { requestedDiscoveredFilter = null },
+                                            onOpenPrivateFolder = { activeToolRoute = FileToolRoute.PRIVATE_FOLDER }
                                         )
                                         LibraryTab.SETTINGS -> SettingsScreen(
                                             state = state,
@@ -699,6 +727,9 @@ fun LibraryShell(
                             onToast = viewModel::showToast,
                             onBack = { activeToolRoute = null }
                         )
+                        FileToolRoute.PRIVATE_FOLDER -> PrivateFolderScreen(
+                            onBack = { activeToolRoute = null }
+                        )
                     }
                 }
             }
@@ -823,6 +854,10 @@ fun LibraryShell(
                 onStepQueue = { viewModel.stepQueue(it) },
                 onJumpToQueueIndex = { viewModel.jumpToQueueIndex(it) },
                 onSetSpeed = { viewModel.setPlaybackSpeed(it) },
+                onSetSleepTimer = { viewModel.setSleepTimer(it) },
+                onCancelSleepTimer = { viewModel.cancelSleepTimer() },
+                onToggleAbLoopPoint = { viewModel.toggleAbLoopPoint() },
+                onClearAbLoop = { viewModel.clearAbLoop() },
                 onSetAspectRatio = { viewModel.setAspectRatioMode(it) },
                 onToggleShuffle = { viewModel.toggleShuffle() },
                 onCycleRepeat = { viewModel.cycleRepeatMode() },
@@ -834,6 +869,7 @@ fun LibraryShell(
                 onResetSubtitleSync = { viewModel.resetSubtitleSync() },
                 onUpdatePreferences = { viewModel.updatePreferences(it) },
                 onEnterPip = onEnterPip,
+                onAddBookmark = { viewModel.toggleCurrentPlaybackBookmark() },
                 onRetry = { viewModel.retryCurrentPlayback() },
                 onSkipAfterError = { viewModel.skipAfterError() }
             )
@@ -852,7 +888,7 @@ fun LibraryShell(
             ImportBottomSheet(
                 onDismiss = { importSheetTargetFolder = null },
                 onPickPhotosAndVideos = { onLaunchPhotoPicker(targetFolder) },
-                onPickFiles = { onLaunchFilePicker(targetFolder) },
+                onBrowseDeviceStorage = { viewModel.fileTools.openDeviceBrowser() },
                 onImportFolderCopy = { onLaunchFolderCopyPicker(targetFolder) },
                 onLinkExternalFolder = onLaunchLinkExternalFolder
             )

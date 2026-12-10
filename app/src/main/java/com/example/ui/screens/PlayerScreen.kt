@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.media.AudioManager
+import android.media.audiofx.Equalizer
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.BrightnessHigh
+import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.ErrorOutline
@@ -65,6 +67,7 @@ import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -114,6 +117,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.ui.compose.ContentFrame
 import com.example.R
@@ -136,7 +140,7 @@ import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+private val SPEED_OPTIONS = listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f, 3.0f)
 
 private sealed class GestureOverlayState {
     data class Seek(val deltaMs: Long, val targetMs: Long) : GestureOverlayState()
@@ -145,6 +149,7 @@ private sealed class GestureOverlayState {
     data class Action(val label: String) : GestureOverlayState()
 }
 
+@UnstableApi
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlayerScreen(
@@ -159,6 +164,10 @@ fun PlayerScreen(
     onStepQueue: (Int) -> Unit,
     onJumpToQueueIndex: (Int) -> Unit,
     onSetSpeed: (Float) -> Unit,
+    onSetSleepTimer: (Int) -> Unit,
+    onCancelSleepTimer: () -> Unit,
+    onToggleAbLoopPoint: () -> Unit,
+    onClearAbLoop: () -> Unit,
     onSetAspectRatio: (AspectRatioMode) -> Unit,
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
@@ -170,6 +179,7 @@ fun PlayerScreen(
     onResetSubtitleSync: () -> Unit,
     onUpdatePreferences: ((UserPreferences) -> UserPreferences) -> Unit,
     onEnterPip: () -> Unit,
+    onAddBookmark: () -> Unit,
     onRetry: () -> Unit,
     onSkipAfterError: () -> Unit,
     modifier: Modifier = Modifier
@@ -192,6 +202,14 @@ fun PlayerScreen(
     var audioTrackMenuOpen by remember { mutableStateOf(false) }
     var subtitleSheetOpen by remember { mutableStateOf(false) }
     var queueSheetOpen by remember { mutableStateOf(false) }
+    var bookmarkSheetOpen by remember { mutableStateOf(false) }
+    var equalizerSheetOpen by remember { mutableStateOf(false) }
+    var sleepTimerSheetOpen by remember { mutableStateOf(false) }
+    var timerNowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    var equalizerInstance by remember { mutableStateOf<Equalizer?>(null) }
+    var equalizerUnavailable by remember { mutableStateOf(false) }
+    var equalizerEnabled by remember { mutableStateOf(false) }
+    var equalizerBandLevels by remember { mutableStateOf<List<Float>>(emptyList()) }
 
     var gestureOverlay by remember { mutableStateOf<GestureOverlayState?>(null) }
     var dragSeekTargetMs by remember { mutableStateOf<Long?>(null) }
@@ -214,6 +232,37 @@ fun PlayerScreen(
         value = if (isAudio && thumbnailLoader != null) thumbnailLoader(item) else null
     }
 
+    DisposableEffect(state.audioSessionId) {
+        var created: Equalizer? = null
+        if (state.audioSessionId > 0) {
+            created = runCatching { Equalizer(0, state.audioSessionId) }.getOrNull()
+            equalizerInstance = created
+            equalizerUnavailable = created == null
+            if (created != null) {
+                equalizerEnabled = runCatching { created.enabled }.getOrDefault(false)
+                equalizerBandLevels = (0 until created.numberOfBands.toInt()).map { band ->
+                    runCatching { created.getBandLevel(band.toShort()).toFloat() }.getOrDefault(0f)
+                }
+            }
+        } else {
+            equalizerInstance = null
+            equalizerUnavailable = false
+            equalizerEnabled = false
+            equalizerBandLevels = emptyList()
+        }
+        onDispose {
+            runCatching { created?.release() }
+            if (equalizerInstance === created) equalizerInstance = null
+        }
+    }
+
+    LaunchedEffect(state.sleepTimerEndAtMs) {
+        while (state.sleepTimerEndAtMs != null) {
+            timerNowMs = System.currentTimeMillis()
+            delay(1_000L)
+        }
+    }
+
     // Auto-hide gesture indicator
     LaunchedEffect(gestureOverlay) {
         if (gestureOverlay != null && dragSeekTargetMs == null) {
@@ -233,6 +282,9 @@ fun PlayerScreen(
         audioTrackMenuOpen,
         subtitleSheetOpen,
         queueSheetOpen,
+        bookmarkSheetOpen,
+        equalizerSheetOpen,
+        sleepTimerSheetOpen,
         isAudio,
         touchExploration
     ) {
@@ -246,6 +298,8 @@ fun PlayerScreen(
             !audioTrackMenuOpen &&
             !subtitleSheetOpen &&
             !queueSheetOpen &&
+            !bookmarkSheetOpen &&
+            !equalizerSheetOpen &&
             !touchExploration
         ) {
             delay(3500L)
@@ -627,6 +681,26 @@ fun PlayerScreen(
             }
         }
 
+    if (state.abLoopStartMs != null) {
+        val loopLabel = if (state.abLoopEndMs == null) {
+            "A point: " + formatDuration(state.abLoopStartMs) + " · Set B after this point."
+        } else {
+            "A-B loop: " + formatDuration(state.abLoopStartMs) + " – " + formatDuration(state.abLoopEndMs)
+        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 76.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color.Black.copy(alpha = 0.82f))
+                .clickable(onClick = onClearAbLoop)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .testTag("player_ab_loop_status")
+        ) {
+            Text(loopLabel + " · Tap to clear", color = Color.White, style = MaterialTheme.typography.labelMedium)
+        }
+    }
+
         // Gesture feedback overlay pill
         if (gestureOverlay != null && !isInPipMode) {
             Box(
@@ -784,6 +858,39 @@ fun PlayerScreen(
                             imageVector = Icons.Filled.Close,
                             contentDescription = "Close player",
                             tint = Color.White
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { bookmarkSheetOpen = true },
+                        modifier = Modifier.testTag("player_bookmarks_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Bookmarks,
+                            contentDescription = "Playback bookmarks",
+                            tint = if (item.playbackBookmarksMs.isNotEmpty()) PdColors.MintDark else Color.White
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { equalizerSheetOpen = true },
+                        modifier = Modifier.testTag("player_equalizer_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.GraphicEq,
+                            contentDescription = "Audio equalizer",
+                            tint = if (equalizerEnabled) PdColors.MintDark else Color.White
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { sleepTimerSheetOpen = true },
+                        modifier = Modifier.testTag("player_sleep_timer_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Timer,
+                            contentDescription = "Sleep timer",
+                            tint = if (state.sleepTimerEndAtMs != null) PdColors.MintDark else Color.White
                         )
                     }
 
@@ -1055,6 +1162,20 @@ fun PlayerScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            TextButton(
+                                onClick = onToggleAbLoopPoint,
+                                modifier = Modifier.testTag("player_ab_loop_button")
+                            ) {
+                                Text(
+                                    text = when {
+                                        state.abLoopStartMs != null && state.abLoopEndMs != null -> "A-B"
+                                        state.abLoopStartMs != null -> "A…"
+                                        else -> "A-B"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = if (state.abLoopStartMs != null) PdColors.MintDark else Color.White.copy(alpha = 0.75f)
+                                )
+                            }
                             IconButton(
                                 onClick = onToggleShuffle,
                                 modifier = Modifier
@@ -1193,6 +1314,256 @@ fun PlayerScreen(
             onResetSync = onResetSubtitleSync,
             onUpdatePreferences = onUpdatePreferences
         )
+    }
+
+    if (sleepTimerSheetOpen) {
+        val remainingSeconds = state.sleepTimerEndAtMs?.let {
+            ((it - timerNowMs) / 1_000L).coerceAtLeast(0L)
+        }
+        ModalBottomSheet(
+            onDismissRequest = { sleepTimerSheetOpen = false },
+            containerColor = PdColors.DarkSurface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Sleep timer",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = PdColors.DarkTextPrimary
+                )
+                if (remainingSeconds != null) {
+                    val minutesLeft = remainingSeconds / 60L
+                    val secondsLeft = remainingSeconds % 60L
+                    Text(
+                        text = "Playback will pause in %d:%02d".format(minutesLeft, secondsLeft),
+                        color = PdColors.MintDark,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    TextButton(
+                        onClick = {
+                            onCancelSleepTimer()
+                            sleepTimerSheetOpen = false
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("player_cancel_sleep_timer_button")
+                    ) {
+                        Text("Cancel active timer")
+                    }
+                } else {
+                    Text(
+                        text = "Playback pauses automatically when the selected time expires. The timer continues while the player is minimized.",
+                        color = PdColors.DarkTextSecondary,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+                listOf(5, 10, 15, 30, 45, 60, 90, 120).forEach { minutes ->
+                    TextButton(
+                        onClick = {
+                            onSetSleepTimer(minutes)
+                            sleepTimerSheetOpen = false
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("player_sleep_timer_" + minutes + "_minutes")
+                    ) {
+                        Text("Pause after $minutes minutes")
+                    }
+                }
+            }
+        }
+    }
+
+    if (bookmarkSheetOpen) {
+        val hasBookmarkAtPosition = item.playbackBookmarksMs.any {
+            (it - state.positionMs) in -1_500L..1_500L
+        }
+        ModalBottomSheet(
+            onDismissRequest = { bookmarkSheetOpen = false },
+            containerColor = PdColors.DarkSurface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Playback bookmarks",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = PdColors.DarkTextPrimary
+                )
+                TextButton(
+                    onClick = onAddBookmark,
+                    modifier = Modifier.fillMaxWidth().testTag("player_add_bookmark_button")
+                ) {
+                    Text(
+                        if (hasBookmarkAtPosition) "Remove bookmark at current position"
+                        else "Add bookmark at current position"
+                    )
+                }
+                if (item.playbackBookmarksMs.isEmpty()) {
+                    Text(
+                        text = "No bookmarks saved for this media yet.",
+                        color = PdColors.DarkTextSecondary,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        itemsIndexed(item.playbackBookmarksMs) { index, bookmarkMs ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        bookmarkSheetOpen = false
+                                        onSeekTo(bookmarkMs)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Bookmarks,
+                                    contentDescription = null,
+                                    tint = PdColors.MintDark
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = "Bookmark ${index + 1}",
+                                    color = PdColors.DarkTextPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = formatDuration(bookmarkMs),
+                                    color = PdColors.DarkTextSecondary,
+                                    fontFamily = JetBrainsMonoFamily
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (equalizerSheetOpen) {
+        val eq = equalizerInstance
+        ModalBottomSheet(
+            onDismissRequest = { equalizerSheetOpen = false },
+            containerColor = PdColors.DarkSurface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Audio equalizer",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = PdColors.DarkTextPrimary
+                )
+                when {
+                    eq != null -> {
+                        TextButton(
+                            onClick = {
+                                val enabled = !equalizerEnabled
+                                val applied = runCatching { eq.enabled = enabled }.isSuccess
+                                if (applied) equalizerEnabled = enabled
+                            },
+                            modifier = Modifier.testTag("equalizer_enable_button")
+                        ) {
+                            Text(if (equalizerEnabled) "Turn equalizer off" else "Turn equalizer on")
+                        }
+                        if (eq.numberOfPresets > 0) {
+                            Text(
+                                text = "Presets",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = PdColors.DarkTextPrimary
+                            )
+                            LazyColumn(
+                                modifier = Modifier.fillMaxWidth().heightIn(max = 140.dp)
+                            ) {
+                                itemsIndexed((0 until eq.numberOfPresets.toInt()).toList()) { _, preset ->
+                                    TextButton(
+                                        onClick = {
+                                            runCatching {
+                                                eq.usePreset(preset.toShort())
+                                                equalizerBandLevels = (0 until eq.numberOfBands.toInt()).map {
+                                                    eq.getBandLevel(it.toShort()).toFloat()
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = runCatching { eq.getPresetName(preset.toShort()).toString() }
+                                                .getOrDefault("Preset ${preset + 1}")
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Frequency bands",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = PdColors.DarkTextPrimary
+                        )
+                        val range = eq.bandLevelRange
+                        if (range.size >= 2) {
+                            (0 until eq.numberOfBands.toInt()).forEach { band ->
+                                val centerHz = runCatching { eq.getCenterFreq(band.toShort()).toInt() }.getOrDefault(0)
+                                val label = if (centerHz >= 1000) "${centerHz / 1000} kHz" else "${centerHz} Hz"
+                                val level = equalizerBandLevels.getOrNull(band) ?: 0f
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(label, color = PdColors.DarkTextPrimary, modifier = Modifier.weight(1f))
+                                        Text(
+                                            text = "${level.toInt()} dB",
+                                            color = PdColors.DarkTextSecondary,
+                                            fontFamily = JetBrainsMonoFamily
+                                        )
+                                    }
+                                    Slider(
+                                        value = level,
+                                        onValueChange = { value ->
+                                            val next = value.roundToInt().toShort()
+                                            runCatching { eq.setBandLevel(band.toShort(), next) }
+                                            equalizerBandLevels = equalizerBandLevels.toMutableList().also {
+                                                while (it.size <= band) it.add(0f)
+                                                it[band] = next.toFloat()
+                                            }
+                                        },
+                                        valueRange = range[0].toFloat()..range[1].toFloat(),
+                                        enabled = equalizerEnabled
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    equalizerUnavailable -> {
+                        Text(
+                            text = "This device does not provide a compatible equalizer effect for the current audio session.",
+                            color = PdColors.DarkTextSecondary,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                    else -> {
+                        Text(
+                            text = "Start audio playback to connect the equalizer to its audio session.",
+                            color = PdColors.DarkTextSecondary,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+            }
+        }
     }
 
     // Playback queue bottom sheet

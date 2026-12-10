@@ -53,6 +53,17 @@ import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
 
+data class DeleteItemsResult(
+    val removedIds: Set<String> = emptySet(),
+    val recycleFailures: List<String> = emptyList(),
+    val deviceDeleteErrors: List<String> = emptyList()
+)
+
+data class RecycleBinDeleteResult(
+    val deletedCount: Int = 0,
+    val failedNames: List<String> = emptyList()
+)
+
 data class LibraryState(
     val ready: Boolean = false,
     val items: List<MediaItem> = emptyList(),
@@ -321,6 +332,7 @@ class LibraryRepository(
                         favorite = st.favorite,
                         lastOpenedAt = st.lastOpenedAt,
                         resumeMs = st.resumeMs,
+                        playbackBookmarksMs = st.playbackBookmarksMs,
                         durationMs = if (st.durationMs > 0L) st.durationMs else entry.durationMs,
                         lastPdfPage = st.lastPdfPage,
                         pdfBookmarks = st.pdfBookmarks,
@@ -843,6 +855,51 @@ class LibraryRepository(
         }
     }
 
+    suspend fun togglePlaybackBookmark(id: String, positionMs: Long): List<Long> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val current = _state.value
+            val position = positionMs.coerceAtLeast(0L)
+            val deviceTarget = current.discoveredFiles.find { it.id == id && it.deviceFilePath != null }
+            val fileTarget = current.files.find { it.id == id }
+
+            val existing = deviceTarget?.playbackBookmarksMs
+                ?: fileTarget?.playbackBookmarksMs
+                ?: return@withLock emptyList()
+
+            val matching = existing.firstOrNull { abs(it - position) <= 1_500L }
+            val updatedBookmarks = if (matching != null) {
+                existing.filterNot { it == matching }
+            } else {
+                (existing + position).distinct().sorted()
+            }
+
+            val updated = if (deviceTarget != null) {
+                val path = deviceTarget.deviceFilePath ?: return@withLock existing
+                val previous = current.deviceFileStates[path] ?: DeviceFileUserState()
+                val nextStates = current.deviceFileStates + (
+                    path to previous.copy(playbackBookmarksMs = updatedBookmarks)
+                )
+                current.copy(
+                    discoveredFiles = current.discoveredFiles.map {
+                        if (it.id == id) it.copy(playbackBookmarksMs = updatedBookmarks) else it
+                    },
+                    deviceFileStates = nextStates
+                )
+            } else {
+                syncItemsFromFiles(
+                    current.copy(
+                        files = current.files.map {
+                            if (it.id == id) it.copy(playbackBookmarksMs = updatedBookmarks) else it
+                        }
+                    )
+                )
+            }
+            savePayload(updated)
+            _state.value = updated
+            updatedBookmarks
+        }
+    }
+
     suspend fun updatePdfReadingState(
         fileId: String,
         page: Int,
@@ -1270,23 +1327,21 @@ class LibraryRepository(
         }
     }
 
-    suspend fun deleteItems(ids: Set<String>) = withContext(Dispatchers.IO) {
+    suspend fun deleteItems(ids: Set<String>): DeleteItemsResult = withContext(Dispatchers.IO) {
         val deviceTargets = mutex.withLock {
             _state.value.discoveredFiles.filter { it.id in ids }
         }
         val deletedDevicePaths = mutableSetOf<String>()
         val deletedDeviceIds = mutableSetOf<String>()
-        var deviceDeleteError: String? = null
+        val deviceDeleteErrors = mutableListOf<String>()
         if (deviceTargets.isNotEmpty()) {
             val targetFiles = deviceTargets.mapNotNull { it.deviceFilePath?.let(::File) }
             val batchResult = deviceScanner.deleteFiles(targetFiles)
-            if (batchResult.errors.isNotEmpty()) {
-                deviceDeleteError = batchResult.errors.first()
-            }
+            deviceDeleteErrors.addAll(batchResult.errors)
             for (entry in deviceTargets) {
-                val p = entry.deviceFilePath ?: continue
-                if (!File(p).exists()) {
-                    deletedDevicePaths.add(p)
+                val path = entry.deviceFilePath ?: continue
+                if (!File(path).exists()) {
+                    deletedDevicePaths.add(path)
                     deletedDeviceIds.add(entry.id)
                     thumbnailCache.invalidate(entry.id)
                 }
@@ -1296,6 +1351,8 @@ class LibraryRepository(
             }
         }
 
+        val removedLibraryIds = mutableSetOf<String>()
+        val recycleFailures = mutableListOf<String>()
         mutex.withLock {
             val current = _state.value
             val toRemove = current.files.filter { it.id in ids }
@@ -1303,38 +1360,48 @@ class LibraryRepository(
             val newRecycled = mutableListOf<RecycleBinEntry>()
 
             for (entry in toRemove) {
-                thumbnailCache.invalidate(entry.id)
-                if (!entry.isLinkedExternal) {
-                    val recId = newId("rec")
-                    val ext = entry.storedName.substringAfterLast('.', FileTypeRegistry.extensionOf(entry.name).ifBlank { "bin" })
-                    val recFileName = "$recId.$ext"
-                    if (storage.moveFileToRecycleBin(entry.storedName, recFileName)) {
-                        val pathLabel = current.folderPath(entry.folderId)
-                            .joinToString(" / ") { it.name }
-                            .ifBlank { "Library" }
-                        newRecycled.add(
-                            RecycleBinEntry(
-                                id = recId,
-                                entry = entry,
-                                recycledFileName = recFileName,
-                                deletedAt = now,
-                                originalFolderId = entry.folderId,
-                                originalFolderPath = pathLabel
-                            )
+                if (entry.isLinkedExternal) {
+                    // Removing a linked entry only unlinks it; the external original remains untouched.
+                    removedLibraryIds.add(entry.id)
+                    thumbnailCache.invalidate(entry.id)
+                    continue
+                }
+
+                val recId = newId("rec")
+                val ext = entry.storedName.substringAfterLast(
+                    '.',
+                    FileTypeRegistry.extensionOf(entry.name).ifBlank { "bin" }
+                )
+                val recFileName = "$recId.$ext"
+                if (storage.moveFileToRecycleBin(entry.storedName, recFileName)) {
+                    val pathLabel = current.folderPath(entry.folderId)
+                        .joinToString(" / ") { it.name }
+                        .ifBlank { "Library" }
+                    newRecycled.add(
+                        RecycleBinEntry(
+                            id = recId,
+                            entry = entry,
+                            recycledFileName = recFileName,
+                            deletedAt = now,
+                            originalFolderId = entry.folderId,
+                            originalFolderPath = pathLabel
                         )
-                    } else {
-                        storage.deleteEntryFile(entry.storedName)
-                    }
+                    )
+                    removedLibraryIds.add(entry.id)
+                    thumbnailCache.invalidate(entry.id)
+                } else {
+                    // Never permanently delete a file just because moving it to the Recycle Bin failed.
+                    recycleFailures.add(entry.name)
                 }
             }
 
-            val allRemovedIds = toRemove.map { it.id }.toSet() + deletedDeviceIds
-            val updatedPlaylists = current.playlists.map { pl ->
-                pl.copy(itemIds = pl.itemIds.filterNot { it in allRemovedIds })
+            val allRemovedIds = removedLibraryIds + deletedDeviceIds
+            val updatedPlaylists = current.playlists.map { playlist ->
+                playlist.copy(itemIds = playlist.itemIds.filterNot { it in allRemovedIds })
             }
             val updated = syncItemsFromFiles(
                 current.copy(
-                    files = current.files.filterNot { it.id in ids },
+                    files = current.files.filterNot { it.id in removedLibraryIds },
                     discoveredFiles = current.discoveredFiles.filterNot { it.id in deletedDeviceIds },
                     deviceFileStates = current.deviceFileStates.filterKeys { it !in deletedDevicePaths },
                     recycleBin = newRecycled + current.recycleBin,
@@ -1347,9 +1414,11 @@ class LibraryRepository(
             _state.value = updated
         }
 
-        if (deviceTargets.isNotEmpty() && deletedDeviceIds.isEmpty() && deviceDeleteError != null) {
-            throw IllegalStateException(deviceDeleteError)
-        }
+        DeleteItemsResult(
+            removedIds = removedLibraryIds + deletedDeviceIds,
+            recycleFailures = recycleFailures,
+            deviceDeleteErrors = deviceDeleteErrors
+        )
     }
 
     suspend fun syncDiscoveredAfterDeviceMutation(
@@ -1419,31 +1488,52 @@ class LibraryRepository(
         }
     }
 
-    suspend fun deletePermanentlyFromRecycleBin(recycleIds: Set<String>) = withContext(Dispatchers.IO) {
+    suspend fun deletePermanentlyFromRecycleBin(
+        recycleIds: Set<String>
+    ): RecycleBinDeleteResult = withContext(Dispatchers.IO) {
         mutex.withLock {
             val current = _state.value
-            for (rec in current.recycleBin) {
-                if (rec.id in recycleIds) {
-                    storage.deleteRecycleFile(rec.recycledFileName)
+            val selected = current.recycleBin.filter { it.id in recycleIds }
+            val deletedIds = mutableSetOf<String>()
+            val failedNames = mutableListOf<String>()
+            for (rec in selected) {
+                if (storage.deleteRecycleFile(rec.recycledFileName)) {
+                    deletedIds.add(rec.id)
+                } else {
+                    failedNames.add(rec.entry.name)
                 }
             }
-            val updated = current.copy(
-                recycleBin = current.recycleBin.filterNot { it.id in recycleIds }
-            )
-            savePayload(updated)
-            _state.value = updated
+            if (deletedIds.isNotEmpty()) {
+                val updated = current.copy(
+                    recycleBin = current.recycleBin.filterNot { it.id in deletedIds }
+                )
+                savePayload(updated)
+                _state.value = updated
+            }
+            RecycleBinDeleteResult(deletedCount = deletedIds.size, failedNames = failedNames)
         }
     }
 
-    suspend fun emptyRecycleBin() = withContext(Dispatchers.IO) {
+    suspend fun emptyRecycleBin(): RecycleBinDeleteResult = withContext(Dispatchers.IO) {
         mutex.withLock {
             val current = _state.value
+            val deletedIds = mutableSetOf<String>()
+            val failedNames = mutableListOf<String>()
             for (rec in current.recycleBin) {
-                storage.deleteRecycleFile(rec.recycledFileName)
+                if (storage.deleteRecycleFile(rec.recycledFileName)) {
+                    deletedIds.add(rec.id)
+                } else {
+                    failedNames.add(rec.entry.name)
+                }
             }
-            val updated = current.copy(recycleBin = emptyList())
-            savePayload(updated)
-            _state.value = updated
+            if (deletedIds.isNotEmpty()) {
+                val updated = current.copy(
+                    recycleBin = current.recycleBin.filterNot { it.id in deletedIds }
+                )
+                savePayload(updated)
+                _state.value = updated
+            }
+            RecycleBinDeleteResult(deletedCount = deletedIds.size, failedNames = failedNames)
         }
     }
 

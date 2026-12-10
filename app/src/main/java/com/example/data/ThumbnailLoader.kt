@@ -67,7 +67,7 @@ class ThumbnailLoader(private val context: Context) {
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
         var inSampleSize = 1
-        while ((bounds.outHeight / inSampleSize) > targetSize * 2 &&
+        while ((bounds.outHeight / inSampleSize) > targetSize * 2 ||
             (bounds.outWidth / inSampleSize) > targetSize * 2
         ) {
             inSampleSize *= 2

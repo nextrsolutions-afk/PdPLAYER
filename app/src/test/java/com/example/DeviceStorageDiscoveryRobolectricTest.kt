@@ -58,6 +58,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.nio.file.Files
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -202,6 +203,39 @@ class DeviceStorageDiscoveryRobolectricTest {
         assertEquals(1, thirdScan.removedCount)
         assertNotNull(thirdScan.entries.find { it.name == "added.md" })
         assertTrue(thirdScan.entries.none { it.name == "blob.bin" })
+    }
+
+    @Test
+    fun scannerPreservesCachedFilesWhenStorageRootIsTemporarilyUnavailableAndRemovesDeletedFilesAfterRecovery() = runBlocking {
+        val original = File(tempSharedRoot, "source_voice.opus").apply {
+            writeBytes(ByteArray(512) { it.toByte() })
+        }
+        // Duplicate configured roots must not make a complete scan look incomplete.
+        val roots = mutableListOf(tempSharedRoot, tempSharedRoot)
+        val scanner = DeviceStorageScanner(
+            context = app,
+            storage = MediaStorage(app),
+            rootsProvider = { roots.toList() }
+        )
+        scanner.clearIndexCache()
+
+        val initial = scanner.scanAllAccessible()
+        assertEquals(1, initial.entries.size)
+        assertEquals(0, initial.removedCount)
+
+        // An unavailable storage root must not make valid cached media disappear.
+        roots.clear()
+        val unavailable = scanner.scanAllAccessible()
+        assertEquals(1, unavailable.entries.size)
+        assertEquals(0, unavailable.removedCount)
+        assertEquals(original.canonicalPath, unavailable.entries.single().deviceFilePath)
+
+        // Once storage is accessible again, a file deleted by its source app is removed.
+        roots.add(tempSharedRoot)
+        assertTrue(original.delete())
+        val recovered = scanner.scanAllAccessible()
+        assertTrue(recovered.entries.none { it.deviceFilePath == original.canonicalPath })
+        assertEquals(1, recovered.removedCount)
     }
 
     @Test
@@ -755,5 +789,46 @@ class DeviceStorageDiscoveryRobolectricTest {
         assertTrue(finalState.files.first { it.id == itemId }.favorite)
         assertTrue(finalState.discoveredFiles.size >= 40)
         assertFalse(finalState.deviceScanProgress.isScanning)
+    }    
+    @Test
+    fun recursiveCopyRejectsSymbolicLinksWithoutLeavingPartialDestination() = runBlocking {
+        val sourceDir = File(tempSharedRoot, "source_with_link").apply { mkdirs() }
+        File(sourceDir, "readable.txt").writeText("preserve this source file")
+        val externalDir = File(tempSharedRoot, "outside_source").apply { mkdirs() }
+        File(externalDir, "outside.txt").writeText("must not be traversed")
+        val link = File(sourceDir, "linked_folder")
+        try {
+            Files.createSymbolicLink(link.toPath(), externalDir.toPath())
+        } catch (error: Exception) {
+            org.junit.Assume.assumeNoException(error)
+        }
+
+        val destination = File(tempSharedRoot, "destination").apply { mkdirs() }
+        val scanner = DeviceStorageScanner(
+            context = app,
+            storage = MediaStorage(app),
+            rootsProvider = { listOf(tempSharedRoot) }
+        )
+
+        val result = scanner.copyFiles(listOf(sourceDir), destination)
+
+        assertEquals(0, result.succeededCount)
+        assertTrue(result.errors.isNotEmpty())
+        assertTrue(sourceDir.exists())
+        assertTrue(File(sourceDir, "readable.txt").readText() == "preserve this source file")
+        assertFalse(File(destination, "source_with_link").exists())
+
+        val rootLink = File(tempSharedRoot, "source_root_link")
+        try {
+            Files.createSymbolicLink(rootLink.toPath(), externalDir.toPath())
+        } catch (error: Exception) {
+            org.junit.Assume.assumeNoException(error)
+        }
+        val rootLinkResult = scanner.copyFiles(listOf(rootLink), destination)
+        assertEquals(0, rootLinkResult.succeededCount)
+        assertTrue(rootLinkResult.errors.isNotEmpty())
+        assertFalse(File(destination, "source_root_link").exists())
+        assertTrue(File(externalDir, "outside.txt").exists())
     }
+
 }

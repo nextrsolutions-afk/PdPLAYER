@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import com.example.model.FileCategory
 import com.example.model.FileEntry
 import com.example.model.FileTypeRegistry
+import com.example.model.MediaSourceClassifier
 import com.example.model.formatBytes
 import com.example.model.formatDateShort
 import com.example.model.formatDuration
@@ -250,6 +251,14 @@ fun FileEntryListTile(
                 } else if (entry.isDeviceFile) {
                     append(if (entry.isInDownloads) " · Downloads" else " · Device")
                 }
+                MediaSourceClassifier.classificationLabel(entry.name, entry.deviceFilePath)?.let { label ->
+                    append(" · ")
+                    append(label)
+                }
+                MediaSourceClassifier.sourceFolderLabel(entry.deviceFilePath)?.let { source ->
+                    append(" · Source: ")
+                    append(source)
+                }
             }
             Text(
                 text = meta,
@@ -442,11 +451,23 @@ fun FileEntryGridTile(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+        val gridMeta = buildString {
+            append(formatBytes(entry.sizeBytes))
+            MediaSourceClassifier.classificationLabel(entry.name, entry.deviceFilePath)?.let { label ->
+                append(" · ")
+                append(label)
+            }
+            MediaSourceClassifier.sourceFolderLabel(entry.deviceFilePath)?.let {
+                append(" · Source: ")
+                append(it)
+            }
+        }
         Text(
-            text = formatBytes(entry.sizeBytes),
+            text = gridMeta,
             style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

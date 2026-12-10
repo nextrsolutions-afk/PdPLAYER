@@ -441,4 +441,34 @@ class Phase2FileManagerRobolectricTest {
         assertEquals(0, dupScaleOut.groups.size)
         assertEquals(600, dupScaleOut.historyEntry.filesScanned)
     }
+    @Test
+    fun deleteKeepsLibraryFileWhenRecycleBinStorageIsUnavailable() = runBlocking {
+        repo.initialize()
+        val source = File(context.cacheDir, "keep_on_recycle_failure.mp3").apply {
+            writeBytes(ByteArray(4096) { (it % 251).toByte() })
+        }
+        val imported = repo.importUris(listOf(Uri.fromFile(source)), ROOT_FOLDER_ID)
+        assertEquals(1, imported.importedCount)
+        val entry = repo.state.value.files.single()
+        val storage = MediaStorage(context)
+        // Imported library files are stored in the library directory; resolveLocalFile
+        // intentionally checks both supported private-storage locations.
+        val storedFile = storage.resolveLocalFile(entry)
+        assertNotNull(storedFile)
+        assertTrue(storedFile!!.exists())
+
+        val recyclePath = File(context.filesDir, "recycle_bin")
+        recyclePath.deleteRecursively()
+        recyclePath.writeText("block recycle directory creation")
+
+        val result = repo.deleteItems(setOf(entry.id))
+
+        assertTrue(result.removedIds.isEmpty())
+        assertEquals(listOf(entry.name), result.recycleFailures)
+        assertTrue(repo.state.value.files.any { it.id == entry.id })
+        assertTrue(storedFile!!.exists())
+        assertTrue(repo.state.value.recycleBin.isEmpty())
+    }
+
+
 }
