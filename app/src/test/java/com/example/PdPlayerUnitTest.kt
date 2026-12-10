@@ -61,6 +61,27 @@ class PdPlayerUnitTest {
             "voice_message.m4a",
             "/storage/emulated/0/Messenger/Audio/voice_message.m4a"
         ))
+        assertEquals(
+            "WhatsApp voice note",
+            MediaSourceClassifier.classificationLabel(
+                "PTT-20261210-WA0001.opus",
+                "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Voice Notes/PTT-20261210-WA0001.opus"
+            )
+        )
+        assertEquals(
+            "Messenger voice message",
+            MediaSourceClassifier.classificationLabel(
+                "voice_message.m4a",
+                "/storage/emulated/0/Messenger/Audio/voice_message.m4a"
+            )
+        )
+        assertEquals(
+            "Device voice recording",
+            MediaSourceClassifier.classificationLabel(
+                "recording_001.m4a",
+                "/storage/emulated/0/Recordings/Voice Recorder/recording_001.m4a"
+            )
+        )
         assertTrue(!MediaSourceClassifier.isMessagingAppVoiceNote(
             "song.mp3",
             "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Audio/song.mp3"
