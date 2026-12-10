@@ -466,7 +466,8 @@ fun FileEntryGridTile(
             text = gridMeta,
             style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 2
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
