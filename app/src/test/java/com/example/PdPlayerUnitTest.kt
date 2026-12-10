@@ -37,6 +37,12 @@ class PdPlayerUnitTest {
         assertTrue(MediaSourceClassifier.isVoiceRecording(
             "recording_001.m4a", "/storage/emulated/0/Recordings/Voice Recorder/recording_001.m4a"
         ))
+        assertTrue(MediaSourceClassifier.isVoiceRecording(
+            "message.m4a", "/storage/emulated/0/Android/data/com.facebook.orca/files/message.m4a"
+        ))
+        assertTrue(MediaSourceClassifier.isVoiceRecording(
+            "voice_001.ogg", "/storage/emulated/0/Telegram/Telegram Audio/voice_001.ogg"
+        ))
         assertTrue(!MediaSourceClassifier.isVoiceRecording(
             "song.mp3", "/storage/emulated/0/VidMate/Songs/song.mp3"
         ))
