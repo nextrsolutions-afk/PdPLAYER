@@ -854,6 +854,8 @@ fun LibraryShell(
                 onStepQueue = { viewModel.stepQueue(it) },
                 onJumpToQueueIndex = { viewModel.jumpToQueueIndex(it) },
                 onSetSpeed = { viewModel.setPlaybackSpeed(it) },
+                onSetSleepTimer = { viewModel.setSleepTimer(it) },
+                onCancelSleepTimer = { viewModel.cancelSleepTimer() },
                 onSetAspectRatio = { viewModel.setAspectRatioMode(it) },
                 onToggleShuffle = { viewModel.toggleShuffle() },
                 onCycleRepeat = { viewModel.cycleRepeatMode() },
