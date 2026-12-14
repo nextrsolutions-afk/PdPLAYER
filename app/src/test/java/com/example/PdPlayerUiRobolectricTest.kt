@@ -341,6 +341,8 @@ class PdPlayerUiRobolectricTest {
         composeRule.onNodeWithText("Fill").performClick()
         assertEquals(com.example.model.AspectRatioMode.FILL, chosenRatio)
 
+        composeRule.onNodeWithTag("player_more_controls_button").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("player_subtitles_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("subtitle_sync_plus_500")
