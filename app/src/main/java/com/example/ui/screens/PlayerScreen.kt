@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
@@ -200,6 +201,7 @@ fun PlayerScreen(
     var speedMenuOpen by remember { mutableStateOf(false) }
     var aspectMenuOpen by remember { mutableStateOf(false) }
     var audioTrackMenuOpen by remember { mutableStateOf(false) }
+    var moreControlsMenuOpen by remember { mutableStateOf(false) }
     var subtitleSheetOpen by remember { mutableStateOf(false) }
     var queueSheetOpen by remember { mutableStateOf(false) }
     var bookmarkSheetOpen by remember { mutableStateOf(false) }
@@ -280,6 +282,7 @@ fun PlayerScreen(
         speedMenuOpen,
         aspectMenuOpen,
         audioTrackMenuOpen,
+        moreControlsMenuOpen,
         subtitleSheetOpen,
         queueSheetOpen,
         bookmarkSheetOpen,
@@ -296,6 +299,7 @@ fun PlayerScreen(
             !speedMenuOpen &&
             !aspectMenuOpen &&
             !audioTrackMenuOpen &&
+            !moreControlsMenuOpen &&
             !subtitleSheetOpen &&
             !queueSheetOpen &&
             !bookmarkSheetOpen &&
@@ -843,11 +847,11 @@ fun PlayerScreen(
                 verticalArrangement = Arrangement.SpaceBetween,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Top Bar
+                // Compact toolbar: primary actions stay visible; secondary actions live in overflow.
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
@@ -861,134 +865,117 @@ fun PlayerScreen(
                         )
                     }
 
-                    IconButton(
-                        onClick = { bookmarkSheetOpen = true },
-                        modifier = Modifier.testTag("player_bookmarks_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Bookmarks,
-                            contentDescription = "Playback bookmarks",
-                            tint = if (item.playbackBookmarksMs.isNotEmpty()) PdColors.MintDark else Color.White
-                        )
-                    }
-
-                    IconButton(
-                        onClick = { equalizerSheetOpen = true },
-                        modifier = Modifier.testTag("player_equalizer_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.GraphicEq,
-                            contentDescription = "Audio equalizer",
-                            tint = if (equalizerEnabled) PdColors.MintDark else Color.White
-                        )
-                    }
-
-                    IconButton(
-                        onClick = { sleepTimerSheetOpen = true },
-                        modifier = Modifier.testTag("player_sleep_timer_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Timer,
-                            contentDescription = "Sleep timer",
-                            tint = if (state.sleepTimerEndAtMs != null) PdColors.MintDark else Color.White
-                        )
-                    }
-
                     Text(
                         text = item.displayTitle,
                         style = MaterialTheme.typography.titleMedium,
                         color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 4.dp)
                     )
 
-                    if (state.audioTracks.isNotEmpty()) {
-                        Box {
-                            IconButton(
-                                onClick = { audioTrackMenuOpen = true },
-                                modifier = Modifier.testTag("player_audio_tracks_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Audiotrack,
-                                    contentDescription = "Audio tracks",
-                                    tint = Color.White
+                    Box {
+                        IconButton(
+                            onClick = { moreControlsMenuOpen = true },
+                            modifier = Modifier.testTag("player_more_controls_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.MoreVert,
+                                contentDescription = "More playback controls",
+                                tint = Color.White
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = moreControlsMenuOpen,
+                            onDismissRequest = { moreControlsMenuOpen = false },
+                            containerColor = PdColors.DarkSurfaceOverlay
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Playback bookmarks", color = Color.White) },
+                                modifier = Modifier.testTag("player_bookmarks_button"),
+                                onClick = {
+                                    moreControlsMenuOpen = false
+                                    bookmarkSheetOpen = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Audio equalizer", color = Color.White) },
+                                modifier = Modifier.testTag("player_equalizer_button"),
+                                onClick = {
+                                    moreControlsMenuOpen = false
+                                    equalizerSheetOpen = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Sleep timer", color = Color.White) },
+                                modifier = Modifier.testTag("player_sleep_timer_button"),
+                                onClick = {
+                                    moreControlsMenuOpen = false
+                                    sleepTimerSheetOpen = true
+                                }
+                            )
+                            if (state.audioTracks.isNotEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text("Audio tracks", color = Color.White) },
+                                    modifier = Modifier.testTag("player_audio_tracks_button"),
+                                    onClick = {
+                                        moreControlsMenuOpen = false
+                                        audioTrackMenuOpen = true
+                                    }
                                 )
                             }
-                            DropdownMenu(
-                                expanded = audioTrackMenuOpen,
-                                onDismissRequest = { audioTrackMenuOpen = false },
-                                containerColor = PdColors.DarkSurfaceOverlay
-                            ) {
-                                state.audioTracks.forEach { track ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Column {
-                                                Text(
-                                                    text = track.label,
-                                                    color = if (track.isSelected) PdColors.MintDark else Color.White,
-                                                    fontWeight = if (track.isSelected) FontWeight.Bold else FontWeight.Normal
-                                                )
-                                                if (track.detail.isNotEmpty() || !track.isSupported) {
-                                                    Text(
-                                                        text = if (!track.isSupported) "${track.detail} (Unsupported)" else track.detail,
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = Color.White.copy(alpha = 0.65f)
-                                                    )
-                                                }
-                                            }
-                                        },
-                                        enabled = track.isSupported,
-                                        onClick = {
-                                            audioTrackMenuOpen = false
-                                            onSelectAudioTrack(track)
-                                        }
-                                    )
-                                }
+                            if (!isAudio) {
+                                DropdownMenuItem(
+                                    text = { Text("Subtitles and captions", color = Color.White) },
+                                    modifier = Modifier.testTag("player_subtitles_button"),
+                                    onClick = {
+                                        moreControlsMenuOpen = false
+                                        subtitleSheetOpen = true
+                                    }
+                                )
                             }
-                        }
-                    }
-
-                    if (!isAudio) {
-                        IconButton(
-                            onClick = { subtitleSheetOpen = true },
-                            modifier = Modifier.testTag("player_subtitles_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.ClosedCaption,
-                                contentDescription = "Subtitles and caption settings",
-                                tint = if (state.externalSubtitles.isNotEmpty() || state.subtitleTracks.any { it.isSelected }) {
-                                    PdColors.MintDark
-                                } else {
-                                    Color.White
-                                }
-                            )
-                        }
-                    }
-
-                    if (state.queue.size > 1) {
-                        IconButton(
-                            onClick = { queueSheetOpen = true },
-                            modifier = Modifier.testTag("player_queue_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.QueueMusic,
-                                contentDescription = "Playback queue",
-                                tint = Color.White
-                            )
-                        }
-                    }
-
-                    if (pipSupported) {
-                        IconButton(
-                            onClick = onEnterPip,
-                            modifier = Modifier.testTag("player_pip_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.PictureInPictureAlt,
-                                contentDescription = "Picture-in-Picture",
-                                tint = Color.White
-                            )
+                            if (state.queue.size > 1) {
+                                DropdownMenuItem(
+                                    text = { Text("Playback queue", color = Color.White) },
+                                    modifier = Modifier.testTag("player_queue_button"),
+                                    onClick = {
+                                        moreControlsMenuOpen = false
+                                        queueSheetOpen = true
+                                    }
+                                )
+                            }
+                            if (pipSupported) {
+                                DropdownMenuItem(
+                                    text = { Text("Picture-in-Picture", color = Color.White) },
+                                    modifier = Modifier.testTag("player_pip_button"),
+                                    onClick = {
+                                        moreControlsMenuOpen = false
+                                        onEnterPip()
+                                    }
+                                )
+                            }
+                            if (!isAudio) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (isLandscapeFullscreen) "Exit landscape fullscreen" else "Landscape fullscreen",
+                                            color = Color.White
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("player_fullscreen_button"),
+                                    onClick = {
+                                        moreControlsMenuOpen = false
+                                        isLandscapeFullscreen = !isLandscapeFullscreen
+                                        activity?.requestedOrientation = if (isLandscapeFullscreen) {
+                                            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                        } else {
+                                            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                        }
+                                    }
+                                )
+                            }
                         }
                     }
 
@@ -1006,26 +993,6 @@ fun PlayerScreen(
                             contentDescription = "Lock controls",
                             tint = Color.White
                         )
-                    }
-
-                    if (!isAudio) {
-                        IconButton(
-                            onClick = {
-                                isLandscapeFullscreen = !isLandscapeFullscreen
-                                activity?.requestedOrientation = if (isLandscapeFullscreen) {
-                                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                                } else {
-                                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                                }
-                            },
-                            modifier = Modifier.testTag("player_fullscreen_button")
-                        ) {
-                            Icon(
-                                imageVector = if (isLandscapeFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                                contentDescription = if (isLandscapeFullscreen) "Exit landscape" else "Landscape fullscreen",
-                                tint = Color.White
-                            )
-                        }
                     }
                 }
 
