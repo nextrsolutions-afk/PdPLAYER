@@ -18,12 +18,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.util.UnstableApi
 import com.example.model.MediaKind
 import com.example.model.ROOT_FOLDER_ID
 import com.example.ui.LibraryShell
 import com.example.ui.LibraryViewModel
 import com.example.ui.theme.PdPlayerTheme
 
+@UnstableApi
 class MainActivity : ComponentActivity() {
 
     private val viewModel: LibraryViewModel by viewModels()
@@ -34,14 +36,6 @@ class MainActivity : ComponentActivity() {
 
     private val photoPickerLauncher = registerForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia()
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            viewModel.importFiles(uris, pendingImportFolderId)
-        }
-    }
-
-    private val openFilesLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) {
             viewModel.importFiles(uris, pendingImportFolderId)
@@ -102,10 +96,6 @@ class MainActivity : ComponentActivity() {
                         photoPickerLauncher.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                         )
-                    },
-                    onLaunchFilePicker = { folderId ->
-                        pendingImportFolderId = folderId
-                        openFilesLauncher.launch(arrayOf("*/*"))
                     },
                     onLaunchFolderCopyPicker = { folderId ->
                         pendingImportFolderId = folderId

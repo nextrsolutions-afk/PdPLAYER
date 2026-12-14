@@ -596,9 +596,10 @@ class MediaStorage(private val context: Context) {
         return AtomicFileOps.moveFileSafely(src, dest)
     }
 
-    fun deleteRecycleFile(recycledName: String) {
-        if (!isSafeFileName(recycledName)) return
-        recycleFileFor(recycledName).delete()
+    fun deleteRecycleFile(recycledName: String): Boolean {
+        if (!isSafeFileName(recycledName)) return false
+        val file = recycleFileFor(recycledName)
+        return !file.exists() || file.delete()
     }
 
     fun deleteMediaFile(storedName: String) {

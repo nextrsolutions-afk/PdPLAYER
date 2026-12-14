@@ -16,6 +16,132 @@ enum class FileCategory(val label: String) {
     OTHER("Other")
 }
 
+object MediaSourceClassifier {
+    private val recorderFolderNames = setOf(
+        "recordings", "voice recordings", "voice recorder",
+        "sound recorder", "call recordings", "recorded audio"
+    )
+
+    /**
+     * Identifies voice-note folders belonging to messaging apps so they can be
+     * excluded from the Music library entirely, not just from the recorder tab.
+     */
+    fun isMessagingAppVoiceNote(fileName: String, filePath: String?): Boolean {
+        val name = fileName.lowercase(Locale.ROOT)
+        val segments = filePath.orEmpty()
+            .replace('\\', '/')
+            .lowercase(Locale.ROOT)
+            .split('/')
+            .filter { it.isNotBlank() }
+
+        val isWhatsApp = segments.any {
+            it == "whatsapp" || it == "com.whatsapp"
+        }
+        val isTelegram = segments.any {
+            it == "telegram" || it == "org.telegram.messenger"
+        }
+        val isMessenger = segments.any {
+            it == "messenger" || it == "facebook" ||
+                it == "com.facebook.orca" || it == "com.facebook.katana"
+        }
+        val hasVoiceFolder = segments.any {
+            it in setOf(
+                "whatsapp voice notes", "voice notes", "voice messages",
+                "messenger audio", "telegram audio", "voice"
+            )
+        }
+        // WhatsApp's PTT filename format remains identifiable even when a
+        // file was imported and its original source path is no longer available.
+        val whatsappPttName = Regex("^ptt-\\d{8}-wa\\d+\\..+$").matches(name)
+        val voiceLikeName = name.startsWith("ptt-") ||
+            name.startsWith("aud-") ||
+            name.contains("voice_message") ||
+            name.contains("voice-note") ||
+            name.contains("voice_note") ||
+            name.contains("audio_message")
+
+        return whatsappPttName ||
+            ((isWhatsApp || isTelegram || isMessenger) &&
+                (hasVoiceFolder || voiceLikeName))
+    }
+
+    fun classificationLabel(fileName: String, filePath: String?): String? {
+        if (isMessagingAppVoiceNote(fileName, filePath)) {
+            val segments = filePath.orEmpty()
+                .replace('\\', '/')
+                .lowercase(Locale.ROOT)
+                .split('/')
+                .filter { it.isNotBlank() }
+            return when {
+                Regex("^ptt-\\d{8}-wa\\d+\\..+$").matches(fileName.lowercase(Locale.ROOT)) -> "WhatsApp voice note"
+                segments.any { it == "whatsapp" || it == "com.whatsapp" } -> "WhatsApp voice note"
+                segments.any { it == "telegram" || it == "org.telegram.messenger" } -> "Telegram voice message"
+                segments.any { it == "messenger" || it == "com.facebook.orca" } -> "Messenger voice message"
+                segments.any { it == "facebook" || it == "com.facebook.katana" } -> "Facebook audio message"
+                else -> "Messaging voice note"
+            }
+        }
+        return if (isVoiceRecording(fileName, filePath)) "Device voice recording" else null
+    }
+
+    /**
+     * Only classify files created by a device recording app.
+     * Messaging-app voice notes are received/sent media, not device recordings,
+     * and must remain in the normal audio library rather than this section.
+     */
+    fun isVoiceRecording(fileName: String, filePath: String?): Boolean {
+        val name = fileName.lowercase(Locale.ROOT)
+        val path = filePath.orEmpty().replace('\\', '/').lowercase(Locale.ROOT)
+        val segments = path.split('/').filter { it.isNotBlank() }
+
+        // Explicitly exclude known messaging-app media locations before checking
+        // generic names such as "recording_..." or "voice_...".
+        val isMessagingAppMedia = segments.any { segment ->
+            segment == "whatsapp" ||
+                segment == "whatsapp voice notes" ||
+                segment == "whatsapp audio" ||
+                segment == "telegram" ||
+                segment == "telegram audio" ||
+                segment == "messenger" ||
+                segment == "facebook" ||
+                segment == "com.whatsapp" ||
+                segment == "com.facebook.orca" ||
+                segment == "com.facebook.katana" ||
+                segment == "org.telegram.messenger"
+        }
+        if (isMessagingAppMedia) return false
+
+        if (segments.any { it in recorderFolderNames }) return true
+        return name.startsWith("recording_") ||
+            name.startsWith("recording-") ||
+            name.startsWith("rec_")
+    }
+
+    fun sourceFolderLabel(filePath: String?): String? {
+        val path = filePath?.replace('\\', '/')?.trimEnd('/') ?: return null
+        if (path.isBlank()) return null
+        val segments = path.split('/').filter { it.isNotBlank() }
+        if (segments.size < 2) return null
+        val folders = segments.dropLast(1)
+        val normalized = folders.map { it.lowercase(Locale.ROOT) }
+        return when {
+            normalized.any { it.contains("vidmate") } -> "VidMate Songs"
+            normalized.any { it.contains("snaptube") } -> "Snaptube Downloads"
+            normalized.any { it.contains("tubemate") } -> "TubeMate Downloads"
+            normalized.any { it == "whatsapp voice notes" || it == "whatsapp audio" } -> "WhatsApp Audio"
+            normalized.any { it == "telegram audio" } -> "Telegram Audio"
+            normalized.any { it == "messenger" || it == "facebook" } -> "Facebook / Messenger"
+            else -> when (folders.last().lowercase(Locale.ROOT)) {
+                "download", "downloads" -> "Downloads"
+                "music" -> "Music"
+                "audio" -> "Audio"
+                "bluetooth" -> "Bluetooth"
+                else -> folders.last()
+            }
+        }
+    }
+}
+
 enum class ViewerCapability(val label: String) {
     IN_APP_MEDIA("Built-in player"),
     IN_APP_IMAGE("Built-in image viewer"),
@@ -211,6 +337,7 @@ data class FileEntry(
     val favorite: Boolean = false,
     val lastOpenedAt: Long? = null,
     val resumeMs: Long = 0L,
+    val playbackBookmarksMs: List<Long> = emptyList(),
     val addedAt: Long = 0L,
     val createdAt: Long = 0L,
     val modifiedAt: Long = 0L,
@@ -253,6 +380,7 @@ data class FileEntry(
             favorite = favorite,
             lastPlayedAt = lastOpenedAt,
             resumeMs = resumeMs,
+            playbackBookmarksMs = playbackBookmarksMs,
             addedAt = addedAt,
             externalUri = externalUri,
             sourceTreeUri = sourceTreeUri,
@@ -283,6 +411,7 @@ data class FileEntry(
                 favorite = item.favorite,
                 lastOpenedAt = item.lastPlayedAt,
                 resumeMs = item.resumeMs,
+                playbackBookmarksMs = item.playbackBookmarksMs,
                 addedAt = item.addedAt,
                 createdAt = item.addedAt,
                 modifiedAt = item.addedAt,
@@ -305,6 +434,7 @@ data class DeviceFileUserState(
     val favorite: Boolean = false,
     val lastOpenedAt: Long? = null,
     val resumeMs: Long = 0L,
+    val playbackBookmarksMs: List<Long> = emptyList(),
     val durationMs: Long = 0L,
     val lastPdfPage: Int = 0,
     val pdfBookmarks: List<Int> = emptyList(),

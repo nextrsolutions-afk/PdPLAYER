@@ -193,7 +193,8 @@ fun FileManagerScreen(
     onRefreshDeviceScan: (() -> Unit)? = null,
     onCancelDeviceScan: (() -> Unit)? = null,
     requestedDiscoveredFilter: DiscoveredFilterCategory? = null,
-    onClearRequestedDiscoveredFilter: () -> Unit = {}
+    onClearRequestedDiscoveredFilter: () -> Unit = {},
+    onOpenPrivateFolder: (() -> Unit)? = null
 ) {
     var view by remember { mutableStateOf(FileView.ALL) }
     var sortField by remember(state.preferences.defaultSort) {
@@ -405,9 +406,8 @@ fun FileManagerScreen(
             FileTileAction.DELETE -> {
                 if (playlistsMode && activePlaylist != null) {
                     onRemoveFromPlaylist(activePlaylist.id, entry.id)
-                } else if (!state.preferences.confirmBeforeDelete) {
-                    onDeleteItems(setOf(entry.id))
                 } else {
+                    // Keep an explicit confirmation before any destructive device-file deletion.
                     confirmDialog = FileConfirmDialog.DeleteEntry(entry)
                 }
             }
@@ -428,9 +428,8 @@ fun FileManagerScreen(
             MediaTileAction.DELETE -> {
                 if (playlistsMode && activePlaylist != null) {
                     onRemoveFromPlaylist(activePlaylist.id, item.id)
-                } else if (!state.preferences.confirmBeforeDelete) {
-                    onDeleteItems(setOf(item.id))
                 } else {
+                    // Keep an explicit confirmation before any destructive device-file deletion.
                     confirmDialog = FileConfirmDialog.DeleteEntry(entry)
                 }
             }
@@ -854,7 +853,8 @@ fun FileManagerScreen(
                                 activePlaylistId = null
                                 showOverview = false
                             },
-                            onCancelDeviceScan = onCancelDeviceScan
+                            onCancelDeviceScan = onCancelDeviceScan,
+                            onOpenPrivateFolder = onOpenPrivateFolder
                         )
                     }
                 }

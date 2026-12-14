@@ -4,9 +4,34 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+val releaseStoreFilePath = providers.environmentVariable("PDPLAYER_RELEASE_STORE_FILE").orNull
+val releaseStorePassword = providers.environmentVariable("PDPLAYER_RELEASE_STORE_PASSWORD").orNull
+val releaseKeyAlias = providers.environmentVariable("PDPLAYER_RELEASE_KEY_ALIAS").orNull
+val releaseKeyPassword = providers.environmentVariable("PDPLAYER_RELEASE_KEY_PASSWORD").orNull
+val hasReleaseSigning = listOf(
+    releaseStoreFilePath,
+    releaseStorePassword,
+    releaseKeyAlias,
+    releaseKeyPassword
+).all { !it.isNullOrBlank() }
+
 android {
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(requireNotNull(releaseStoreFilePath))
+                storePassword = requireNotNull(releaseStorePassword)
+                keyAlias = requireNotNull(releaseKeyAlias)
+                keyPassword = requireNotNull(releaseKeyPassword)
+            }
+        }
+    }
     namespace = "com.example"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "com.aistudio.pdplayer.kxmzqr"
@@ -18,15 +43,6 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    signingConfigs {
-        create("debugConfig") {
-            storeFile = file("${rootDir}/debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
-        }
-    }
-
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -35,10 +51,13 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debugConfig")
+            // Sign only when a private keystore is supplied through secure CI secrets.
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         debug {
-            signingConfig = signingConfigs.getByName("debugConfig")
+            // Use Android Gradle Plugin's automatically generated local debug keystore.
         }
     }
 
@@ -71,9 +90,10 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.extended)
-    // Unused: custom LibraryTab / FileToolRoute state + BackHandler navigation is used instead of NavHost.
+    // Unused: custom LibraryTab / FileToolRoute navigation is used instead of NavHost.
     // implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.documentfile)
+    implementation(libs.androidx.exifinterface)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.media3.exoplayer)
@@ -90,3 +110,18 @@ dependencies {
     testImplementation(platform(libs.androidx.compose.bom))
     testImplementation(libs.androidx.compose.ui.test.junit4)
 }
+
+// A deliberately small, deterministic JVM-only smoke suite for quick CI feedback.
+// Keep Android/Robolectric integration and security regression coverage in testDebugUnitTest.
+tasks.register<org.gradle.api.tasks.testing.Test>("testFastDebugUnitTest") {
+    group = "verification"
+    description = "Runs fast, pure JVM unit tests without starting Robolectric."
+    val fullTestTask = tasks.named<org.gradle.api.tasks.testing.Test>("testDebugUnitTest")
+    testClassesDirs = fullTestTask.get().testClassesDirs
+    classpath = fullTestTask.get().classpath
+    filter {
+        includeTestsMatching("com.example.PdPlayerUnitTest")
+    }
+    shouldRunAfter("testDebugUnitTest")
+}
+

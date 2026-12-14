@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -68,6 +69,7 @@ import com.example.model.MediaFilter
 import com.example.model.MediaItem
 import com.example.model.MediaKind
 import com.example.model.MediaSort
+import com.example.model.MediaSourceClassifier
 import com.example.ui.components.MediaFilterChipRow
 import com.example.ui.components.MediaGridCard
 import com.example.ui.components.MediaTile
@@ -89,11 +91,12 @@ fun MediaCategoryScreen(
     var sort by remember(state.preferences.defaultSort) { mutableStateOf(state.preferences.defaultSort) }
     var layoutMode by remember(state.preferences.defaultLayout) { mutableStateOf(state.preferences.defaultLayout) }
     var activeFilter by remember { mutableStateOf(MediaFilter.ALL) }
+    var showVoiceRecordings by remember(kind) { mutableStateOf(false) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
 
     val title = if (kind == MediaKind.VIDEO) "Videos" else "Music"
 
-    var visibleLimit by remember(kind, query, sort, activeFilter) { mutableIntStateOf(150) }
+    var visibleLimit by remember(kind, query, sort, activeFilter, showVoiceRecordings) { mutableIntStateOf(150) }
 
     val items = remember(state.items, state.discoveredFiles, kind, query, sort, activeFilter) {
         val filtered = state.itemsFor(kind = kind).filter { item ->
@@ -118,8 +121,26 @@ fun MediaCategoryScreen(
             MediaSort.SIZE -> filtered.sortedByDescending { it.sizeBytes }
         }
     }
-    val visibleItems = remember(items, visibleLimit) {
-        if (items.size > visibleLimit) items.take(visibleLimit) else items
+    val musicLibraryItems = remember(items, kind) {
+        if (kind != MediaKind.AUDIO) items
+        else items.filterNot { item ->
+            MediaSourceClassifier.isMessagingAppVoiceNote(item.name, item.deviceFilePath)
+        }
+    }
+    val voiceRecordingCount = remember(musicLibraryItems) {
+        musicLibraryItems.count { MediaSourceClassifier.isVoiceRecording(it.name, it.deviceFilePath) }
+    }
+    val songCount = remember(musicLibraryItems) {
+        musicLibraryItems.count { !MediaSourceClassifier.isVoiceRecording(it.name, it.deviceFilePath) }
+    }
+    val displayItems = remember(musicLibraryItems, kind, showVoiceRecordings) {
+        if (kind != MediaKind.AUDIO) musicLibraryItems
+        else musicLibraryItems.filter { item ->
+            MediaSourceClassifier.isVoiceRecording(item.name, item.deviceFilePath) == showVoiceRecordings
+        }
+    }
+    val visibleItems = remember(displayItems, visibleLimit) {
+        if (displayItems.size > visibleLimit) displayItems.take(visibleLimit) else displayItems
     }
 
     Column(
@@ -265,12 +286,39 @@ fun MediaCategoryScreen(
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (kind == MediaKind.AUDIO) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !showVoiceRecordings,
+                            onClick = { showVoiceRecordings = false },
+                            label = { Text("Songs · $songCount") },
+                            modifier = Modifier.testTag("music_songs_section")
+                        )
+                        FilterChip(
+                            selected = showVoiceRecordings,
+                            onClick = { showVoiceRecordings = true },
+                            label = { Text("Device recordings · $voiceRecordingCount") },
+                            modifier = Modifier.testTag("music_voice_recordings_section")
+                        )
+                    }
+                    Text(
+                        text = if (showVoiceRecordings) {
+                            "Only recordings saved by a recorder app are shown."
+                        } else {
+                            "Songs and audio files only. Messaging-app voice notes are excluded."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
             MediaFilterChipRow(
                 selectedFilter = activeFilter,
                 onSelectFilter = { activeFilter = it }
             )
 
-            if (items.isNotEmpty()) {
+            if (displayItems.isNotEmpty()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -280,7 +328,7 @@ fun MediaCategoryScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .background(MaterialTheme.colorScheme.primaryContainer)
-                            .clickable { onOpenMedia(items, 0) }
+                            .clickable { onOpenMedia(displayItems, 0) }
                             .padding(horizontal = 14.dp, vertical = 8.dp)
                             .testTag("category_play_all_button"),
                         verticalAlignment = Alignment.CenterVertically,
@@ -293,18 +341,18 @@ fun MediaCategoryScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "Play all (${items.size})",
+                            text = if (showVoiceRecordings) "Play recordings (${displayItems.size})" else "Play all (${displayItems.size})",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
 
-                    if (items.size > 1) {
+                    if (displayItems.size > 1) {
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                .clickable { onOpenMedia(items.shuffled(), 0) }
+                                .clickable { onOpenMedia(displayItems.shuffled(), 0) }
                                 .padding(horizontal = 14.dp, vertical = 8.dp)
                                 .testTag("category_shuffle_all_button"),
                             verticalAlignment = Alignment.CenterVertically,
@@ -331,7 +379,7 @@ fun MediaCategoryScreen(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.TopCenter
         ) {
-            if (items.isEmpty()) {
+            if (displayItems.isEmpty()) {
                 Column(
                     modifier = Modifier
                         .widthIn(max = 420.dp)
@@ -348,23 +396,27 @@ fun MediaCategoryScreen(
                     )
                     Spacer(modifier = Modifier.height(14.dp))
                     Text(
-                        text = if (query.isEmpty() && activeFilter == MediaFilter.ALL) "No $title yet" else "No matches",
+                        text = when {
+                            showVoiceRecordings && voiceRecordingCount == 0 -> "No voice recordings found"
+                            query.isEmpty() && activeFilter == MediaFilter.ALL && !showVoiceRecordings -> "No $title yet"
+                            else -> "No matches"
+                        },
                         style = MaterialTheme.typography.headlineSmall,
                         color = MaterialTheme.colorScheme.onBackground,
                         textAlign = TextAlign.Center
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = if (query.isEmpty() && activeFilter == MediaFilter.ALL) {
-                            "Add files to your local library to see them here."
-                        } else {
-                            "Try clearing your filter or searching another name."
+                        text = when {
+                            showVoiceRecordings -> "Voice notes and recordings are kept separate from your music library."
+                            query.isEmpty() && activeFilter == MediaFilter.ALL -> "Add files to your local library to see them here."
+                            else -> "Try clearing your filter or searching another name."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
-                    if (query.isEmpty() && activeFilter == MediaFilter.ALL) {
+                    if (query.isEmpty() && activeFilter == MediaFilter.ALL && !showVoiceRecordings) {
                         Spacer(modifier = Modifier.height(20.dp))
                         Button(
                             onClick = onImportClick,
@@ -390,19 +442,19 @@ fun MediaCategoryScreen(
                     gridItemsIndexed(visibleItems, key = { _, item -> "grid_${item.id}" }) { idx, item ->
                         MediaGridCard(
                             item = item,
-                            onTap = { onOpenMedia(items, idx) },
+                            onTap = { onOpenMedia(displayItems, idx) },
                             onFavorite = { onToggleFavorite(item.id) },
                             thumbnailLoader = thumbnailLoader
                         )
                     }
-                    if (items.size > visibleItems.size) {
+                    if (displayItems.size > visibleItems.size) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             Box(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 TextButton(onClick = { visibleLimit += 150 }) {
-                                    Text("Show more (${items.size - visibleItems.size} remaining)")
+                                    Text("Show more (${displayItems.size - visibleItems.size} remaining)")
                                 }
                             }
                         }
@@ -419,7 +471,7 @@ fun MediaCategoryScreen(
                     itemsIndexed(visibleItems, key = { _, item -> item.id }) { idx, item ->
                         MediaTile(
                             item = item,
-                            onTap = { onOpenMedia(items, idx) },
+                            onTap = { onOpenMedia(displayItems, idx) },
                             onFavorite = { onToggleFavorite(item.id) },
                             onMenuAction = onMenuAction?.let { handler ->
                                 { action -> handler(item, action) }
@@ -427,14 +479,14 @@ fun MediaCategoryScreen(
                             thumbnailLoader = thumbnailLoader
                         )
                     }
-                    if (items.size > visibleItems.size) {
+                    if (displayItems.size > visibleItems.size) {
                         item {
                             Box(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 TextButton(onClick = { visibleLimit += 150 }) {
-                                    Text("Show more (${items.size - visibleItems.size} remaining)")
+                                    Text("Show more (${displayItems.size - visibleItems.size} remaining)")
                                 }
                             }
                         }

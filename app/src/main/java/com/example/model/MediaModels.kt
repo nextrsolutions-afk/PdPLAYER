@@ -44,6 +44,7 @@ data class MediaItem(
     val favorite: Boolean = false,
     val lastPlayedAt: Long? = null,
     val resumeMs: Long = 0L,
+    val playbackBookmarksMs: List<Long> = emptyList(),
     val addedAt: Long = 0L,
     val externalUri: String? = null,
     val sourceTreeUri: String? = null,

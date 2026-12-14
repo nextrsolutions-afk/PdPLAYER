@@ -20,6 +20,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.text.CueGroup
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -89,12 +90,17 @@ data class PlayerUiState(
     val subtitleOffsetMs: Long = 0L,
     val activeSubtitleText: String? = null,
     val videoAspectRatio: Float = 16f / 9f,
+    val audioSessionId: Int = 0,
+    val sleepTimerEndAtMs: Long? = null,
+    val abLoopStartMs: Long? = null,
+    val abLoopEndMs: Long? = null,
     val errorMessage: String? = null
 ) {
     val currentItem: MediaItem?
         get() = queue.getOrNull(currentIndex)
 }
 
+@UnstableApi
 class LibraryViewModel internal constructor(
     application: Application,
     autoConnectMediaController: Boolean
@@ -131,16 +137,23 @@ class LibraryViewModel internal constructor(
     private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var playbackRequestToken = 0L
     private var tickerJob: Job? = null
+    private var sleepTimerJob: Job? = null
     private var activeImportJob: Job? = null
     private var deviceScanJob: Job? = null
     private var observerDebounceJob: Job? = null
     private var mediaObserver: ContentObserver? = null
     private var lastScanCompletedAtMs: Long = 0L
     private var lastPersistedPositionTick = 0L
+    private var lastAbLoopSeekAtMs = 0L
     private var pendingResumeSeekMs: Long? = null
     private var pendingPlayRequest: Pair<List<MediaItem>, Int>? = null
 
     private val playerListener = object : Player.Listener {
+        @androidx.media3.common.util.UnstableApi
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            _playerState.value = _playerState.value.copy(audioSessionId = audioSessionId)
+        }
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _playerState.value = _playerState.value.copy(isPlaying = isPlaying)
             if (isPlaying) {
@@ -205,6 +218,8 @@ class LibraryViewModel internal constructor(
                     externalSubtitleName = null,
                     subtitleOffsetMs = 0L,
                     activeSubtitleText = null,
+                    abLoopStartMs = null,
+                    abLoopEndMs = null,
                     errorMessage = null
                 )
                 viewModelScope.launch { repository.recordOpened(active.id, active.durationMs) }
@@ -268,7 +283,9 @@ class LibraryViewModel internal constructor(
                     observerDebounceJob = viewModelScope.launch {
                         delay(1_100L)
                         if (libraryState.value.storagePermissionStatus == StoragePermissionStatus.GRANTED) {
-                            refreshDeviceStorage(forceRefresh = false)
+                            // A MediaStore change may arrive while an earlier scan is running.
+                            // Force a fresh pass so the deletion/change is not silently skipped.
+                            refreshDeviceStorage(forceRefresh = true)
                         }
                     }
                 }
@@ -543,8 +560,20 @@ class LibraryViewModel internal constructor(
 
     fun deleteItems(ids: Set<String>) {
         runLibraryAction {
-            repository.deleteItems(ids)
-            fileTools.removeDeletedIdsFromScanResults(ids)
+            val result = repository.deleteItems(ids)
+            fileTools.removeDeletedIdsFromScanResults(result.removedIds)
+            val messages = buildList {
+                if (result.removedIds.isNotEmpty()) {
+                    add("Removed ${result.removedIds.size} ${if (result.removedIds.size == 1) "item" else "items"}.")
+                }
+                if (result.recycleFailures.isNotEmpty()) {
+                    add("Could not move to Recycle Bin; kept in library: ${result.recycleFailures.joinToString()}.")
+                }
+                if (result.deviceDeleteErrors.isNotEmpty()) {
+                    add(result.deviceDeleteErrors.first())
+                }
+            }
+            _toastMessage.value = messages.joinToString(" ").ifBlank { "No files were removed." }
         }
     }
 
@@ -580,10 +609,24 @@ class LibraryViewModel internal constructor(
     }
 
     fun openFileEntry(entry: FileEntry) {
-        val kind = entry.mediaKindOrNull
+        val typeInfo = FileTypeRegistry.classify(entry.name, entry.mimeType)
+        val normalizedMediaCategory = when (typeInfo.category) {
+            com.example.model.FileCategory.VIDEO,
+            com.example.model.FileCategory.AUDIO -> typeInfo.category
+            else -> null
+        }
+        // Some providers report a generic/OTHER category even when the MIME type
+        // identifies playable audio or video. Normalize that metadata before
+        // building the MediaItem so these files still open in the built-in player.
+        val playableEntry = if (entry.mediaKindOrNull == null && normalizedMediaCategory != null) {
+            entry.copy(category = normalizedMediaCategory)
+        } else {
+            entry
+        }
+        val kind = playableEntry.mediaKindOrNull
         if (kind != null) {
-            val folderQueue = if (entry.isDeviceFile) {
-                val parentPath = entry.deviceFilePath?.let { File(it).parent }
+            val folderQueue = if (playableEntry.isDeviceFile) {
+                val parentPath = playableEntry.deviceFilePath?.let { File(it).parent }
                 if (parentPath != null) {
                     libraryState.value.discoveredFiles
                         .filter { candidate ->
@@ -596,19 +639,26 @@ class LibraryViewModel internal constructor(
                     emptyList()
                 }
             } else {
-                libraryState.value.itemsFor(folderId = entry.folderId)
+                libraryState.value.itemsFor(folderId = playableEntry.folderId)
+                    .filter { it.kind == kind }
             }
-            val queue = if (folderQueue.any { it.id == entry.id }) folderQueue else libraryState.value.allMediaItems
-            val idx = queue.indexOfFirst { it.id == entry.id }
+            val queue = if (folderQueue.any { it.id == playableEntry.id }) {
+                folderQueue
+            } else {
+                playableEntry.toMediaItemOrNull()?.let(::listOf) ?: emptyList()
+            }
+            val idx = queue.indexOfFirst { it.id == playableEntry.id }
             if (idx >= 0) {
                 openPlayer(queue, idx)
                 return
             }
-            entry.toMediaItemOrNull()?.let { openPlayer(listOf(it), 0) }
+            playableEntry.toMediaItemOrNull()?.let { openPlayer(listOf(it), 0) }
+            if (playableEntry.toMediaItemOrNull() == null) {
+                showToast("This media file could not be prepared for playback.")
+            }
             return
         }
 
-        val typeInfo = FileTypeRegistry.classify(entry.name, entry.mimeType)
         when (typeInfo.viewerCapability) {
             ViewerCapability.IN_APP_APK_INFO -> {
                 viewModelScope.launch {
@@ -621,7 +671,9 @@ class LibraryViewModel internal constructor(
                     fileTools.openViewer(ActiveFileViewer.Apk(entry, info))
                 }
             }
-            ViewerCapability.IN_APP_MEDIA -> {}
+            ViewerCapability.IN_APP_MEDIA -> {
+                showToast("This audio or video file could not be identified for the built-in player.")
+            }
             else -> {
                 viewModelScope.launch {
                     val uri = withContext(Dispatchers.IO) { repository.resolveFileUri(entry) }
@@ -664,7 +716,7 @@ class LibraryViewModel internal constructor(
                             fileTools.openViewer(ActiveFileViewer.ExternalFallback(entry, uri))
                         }
                         ViewerCapability.IN_APP_APK_INFO,
-                        ViewerCapability.IN_APP_MEDIA -> {}
+                        ViewerCapability.IN_APP_MEDIA -> Unit
                     }
                 }
             }
@@ -917,6 +969,52 @@ class LibraryViewModel internal constructor(
         _playerState.value = _playerState.value.copy(speed = speed)
     }
 
+    fun setSleepTimer(minutes: Int) {
+        if (minutes !in 1..240) return
+        sleepTimerJob?.cancel()
+        val endAt = System.currentTimeMillis() + minutes * 60_000L
+        _playerState.value = _playerState.value.copy(sleepTimerEndAtMs = endAt)
+        sleepTimerJob = viewModelScope.launch {
+            delay(minutes * 60_000L)
+            if (_playerState.value.sleepTimerEndAtMs == endAt) {
+                _controllerFlow.value?.pause()
+                _playerState.value = _playerState.value.copy(sleepTimerEndAtMs = null)
+                _toastMessage.value = "Sleep timer finished. Playback paused."
+            }
+        }
+    }
+
+    fun cancelSleepTimer() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        _playerState.value = _playerState.value.copy(sleepTimerEndAtMs = null)
+        _toastMessage.value = "Sleep timer cancelled."
+    }
+
+    fun toggleAbLoopPoint() {
+        val controller = _controllerFlow.value ?: return
+        val position = controller.currentPosition.coerceAtLeast(0L)
+        val current = _playerState.value
+        when {
+            current.abLoopStartMs == null || current.abLoopEndMs != null -> {
+                lastAbLoopSeekAtMs = 0L
+                _playerState.value = current.copy(abLoopStartMs = position, abLoopEndMs = null)
+                _toastMessage.value = "A point set at " + com.example.model.formatDuration(position) + ". Set B point later."
+            }
+            position > current.abLoopStartMs -> {
+                _playerState.value = current.copy(abLoopEndMs = position)
+                _toastMessage.value = "A-B loop enabled."
+            }
+            else -> _toastMessage.value = "Set B after the A point."
+        }
+    }
+
+    fun clearAbLoop() {
+        lastAbLoopSeekAtMs = 0L
+        _playerState.value = _playerState.value.copy(abLoopStartMs = null, abLoopEndMs = null)
+        _toastMessage.value = "A-B loop cleared."
+    }
+
     fun setAspectRatioMode(mode: AspectRatioMode) {
         _playerState.value = _playerState.value.copy(aspectRatioMode = mode)
     }
@@ -1120,7 +1218,23 @@ class LibraryViewModel internal constructor(
                 val controller = _controllerFlow.value
                 val playerUi = _playerState.value
                 if (controller != null && (playerUi.isOpen || controller.isPlaying)) {
-                    val pos = controller.currentPosition.coerceAtLeast(0L)
+                    var pos = controller.currentPosition.coerceAtLeast(0L)
+                    val loopStart = playerUi.abLoopStartMs
+                    val loopEnd = playerUi.abLoopEndMs
+                    val now = System.currentTimeMillis()
+                    if (
+                        controller.isPlaying &&
+                        loopStart != null &&
+                        loopEnd != null &&
+                        pos >= loopEnd &&
+                        now - lastAbLoopSeekAtMs >= 750L
+                    ) {
+                        // Avoid issuing another seek every 250 ms while ExoPlayer
+                        // is still applying the previous A-point seek.
+                        controller.seekTo(loopStart)
+                        lastAbLoopSeekAtMs = now
+                        pos = loopStart
+                    }
                     val dur = controller.duration.takeIf { it != C.TIME_UNSET && it > 0L }
                         ?: playerUi.durationMs
                     if (playerUi.isOpen) {
@@ -1131,7 +1245,6 @@ class LibraryViewModel internal constructor(
                         durationMs = dur,
                         isPlaying = controller.isPlaying
                     )
-                    val now = System.currentTimeMillis()
                     if (controller.isPlaying && now - lastPersistedPositionTick >= 5000L) {
                         lastPersistedPositionTick = now
                         persistCurrentPosition(force = false)
@@ -1149,6 +1262,26 @@ class LibraryViewModel internal constructor(
             val cue = SubtitleParser.subtitleCueAt(cues, posMs, state.subtitleOffsetMs)?.text
             if (cue != state.activeSubtitleText) {
                 _playerState.value = state.copy(activeSubtitleText = cue)
+            }
+        }
+    }
+
+    fun toggleCurrentPlaybackBookmark() {
+        val controller = _controllerFlow.value ?: return
+        val item = _playerState.value.currentItem ?: return
+        val position = controller.currentPosition.coerceAtLeast(0L)
+        val wasSaved = item.playbackBookmarksMs.any { (it - position) in -1_500L..1_500L }
+        viewModelScope.launch {
+            val bookmarks = repository.togglePlaybackBookmark(item.id, position)
+            val current = _playerState.value
+            val updatedQueue = current.queue.map { queued ->
+                if (queued.id == item.id) queued.copy(playbackBookmarksMs = bookmarks) else queued
+            }
+            _playerState.value = current.copy(queue = updatedQueue)
+            _toastMessage.value = if (wasSaved) {
+                "Playback bookmark removed."
+            } else {
+                "Playback bookmark saved at " + com.example.model.formatDuration(position) + "."
             }
         }
     }
@@ -1189,6 +1322,5 @@ class LibraryViewModel internal constructor(
         } else {
             persistScope.cancel()
         }
-        super.onCleared()
     }
 }
