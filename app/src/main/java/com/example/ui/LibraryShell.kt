@@ -420,11 +420,8 @@ fun LibraryShell(
                                                     MediaTileAction.MOVE -> categoryMoveItem = item
                                                     MediaTileAction.ADD_TO_PLAYLIST -> shellPlaylistTargetId = item.id
                                                     MediaTileAction.DELETE -> {
-                                                        if (!state.preferences.confirmBeforeDelete) {
-                                                            viewModel.deleteItems(setOf(item.id))
-                                                        } else {
-                                                            categoryDeleteItem = item
-                                                        }
+                                                        // Device files can be permanently removed; never bypass this confirmation.
+                                                        categoryDeleteItem = item
                                                     }
                                                 }
                                             }
@@ -449,11 +446,8 @@ fun LibraryShell(
                                                     MediaTileAction.MOVE -> categoryMoveItem = item
                                                     MediaTileAction.ADD_TO_PLAYLIST -> shellPlaylistTargetId = item.id
                                                     MediaTileAction.DELETE -> {
-                                                        if (!state.preferences.confirmBeforeDelete) {
-                                                            viewModel.deleteItems(setOf(item.id))
-                                                        } else {
-                                                            categoryDeleteItem = item
-                                                        }
+                                                        // Device files can be permanently removed; never bypass this confirmation.
+                                                        categoryDeleteItem = item
                                                     }
                                                 }
                                             }
