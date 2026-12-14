@@ -977,6 +977,39 @@ fun PlayerScreen(
                                 )
                             }
                         }
+                        if (state.audioTracks.isNotEmpty()) {
+                            DropdownMenu(
+                                expanded = audioTrackMenuOpen,
+                                onDismissRequest = { audioTrackMenuOpen = false },
+                                containerColor = PdColors.DarkSurfaceOverlay
+                            ) {
+                                state.audioTracks.forEach { track ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Text(
+                                                    text = track.label,
+                                                    color = if (track.isSelected) PdColors.MintDark else Color.White,
+                                                    fontWeight = if (track.isSelected) FontWeight.Bold else FontWeight.Normal
+                                                )
+                                                if (track.detail.isNotEmpty() || !track.isSupported) {
+                                                    Text(
+                                                        text = if (!track.isSupported) "${track.detail} (Unsupported)" else track.detail,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = Color.White.copy(alpha = 0.65f)
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        enabled = track.isSupported,
+                                        onClick = {
+                                            audioTrackMenuOpen = false
+                                            onSelectAudioTrack(track)
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     IconButton(
