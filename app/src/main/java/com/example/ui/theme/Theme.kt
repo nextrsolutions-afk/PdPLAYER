@@ -19,7 +19,7 @@ object PdColors {
     val MintDark = Color(0xFF76E7B2)
     val MintDarkHover = Color(0xFF64DBA3)
     val MintLight = Color(0xFF0E7A4A)
-    val MintLightVibrant = Color(0xFF16A368)
+    val MintLightVibrant = Color(0xFF0E7A4A)
 
     val DarkBg = Color(0xFF0B1011)
     val DarkNav = Color(0xFF101617)
