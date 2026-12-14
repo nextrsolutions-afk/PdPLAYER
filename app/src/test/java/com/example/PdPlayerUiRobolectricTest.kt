@@ -225,6 +225,7 @@ class PdPlayerUiRobolectricTest {
     }
 
     @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h640dp")
     fun playerScreenOpensSubtitlesAndLockUnlockControls() {
         val state = sampleState()
         val playerState = PlayerUiState(
@@ -277,8 +278,9 @@ class PdPlayerUiRobolectricTest {
         composeRule.onNodeWithTag("player_unlock_button").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
-        // Open subtitles sheet
-        composeRule.onNodeWithTag("player_subtitles_button").performClick()
+        // Secondary actions remain reachable from the compact-width overflow menu.
+        composeRule.onNodeWithTag("player_more_controls_button").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("player_subtitles_button").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("subtitle_load_external_button").assertIsDisplayed()
     }
