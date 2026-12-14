@@ -67,6 +67,7 @@ jobs:
 
       - name: Run Android lint
         id: android-lint
+        if: always() && steps.debug-build.outcome == 'success'
         run: ./gradlew :app:lintDebug
 
       - name: Prepare release signing key
